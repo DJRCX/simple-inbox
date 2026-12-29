@@ -78,11 +78,17 @@ def finish_item(item_id, *, status, title, caption, transcript=None,
                 transcript_source=None, error_reason=None):
     with connect() as connection:
         connection.execute("""
-            UPDATE items SET status = ?, title = ?, caption = ?, transcript = ?,
-                transcript_source = ?, error_reason = ?,
+            UPDATE items SET status = :status,
+                title = CASE WHEN :status = 'failed' THEN COALESCE(:title, title) ELSE :title END,
+                caption = CASE WHEN :status = 'failed' THEN COALESCE(:caption, caption) ELSE :caption END,
+                transcript = :transcript, transcript_source = :transcript_source,
+                error_reason = :error_reason,
                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-            WHERE id = ? AND status = 'processing'
-        """, (status, title, caption, transcript, transcript_source, error_reason, item_id))
+            WHERE id = :item_id AND status = 'processing'
+        """, {
+            "status": status, "title": title, "caption": caption, "transcript": transcript,
+            "transcript_source": transcript_source, "error_reason": error_reason, "item_id": item_id,
+        })
 
 
 def delete_item(item_id):

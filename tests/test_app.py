@@ -117,6 +117,31 @@ def test_interrupted_processing_remains_visible(client):
     assert "interrupted" in saved["error_reason"]
 
 
+def test_failed_retry_keeps_previous_metadata(client, monkeypatch):
+    results = iter([
+        ExtractionError("No captions.", title="Saved title", caption="Saved description"),
+        ExtractionError("Site could not be reached."),
+        ExtractionError("Caption download failed.", title="Updated title"),
+    ])
+
+    def fail(url):
+        raise next(results)
+
+    monkeypatch.setattr(main, "extract_video", fail)
+    item_id = client.post("/api/items", json={"url": URL}).json()["id"]
+    path = f"/api/items/{item_id}"
+    assert client.post(f"{path}/retry").status_code == 200
+    item = client.get(path).json()
+    assert item["status"] == "failed"
+    assert item["error_reason"] == "Site could not be reached."
+    assert (item["title"], item["caption"]) == ("Saved title", "Saved description")
+
+    assert client.post(f"{path}/retry").status_code == 200
+    item = client.get(path).json()
+    assert item["error_reason"] == "Caption download failed."
+    assert (item["title"], item["caption"]) == ("Updated title", "Saved description")
+
+
 def test_unexpected_failure_does_not_publish_exception_details(client, monkeypatch):
     def fail(url):
         raise RuntimeError("Internal details")
