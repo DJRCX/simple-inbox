@@ -17,7 +17,11 @@ try {
   // Storage can be unavailable; the current page can still switch themes.
 }
 syncThemeToggle();
-systemTheme.addEventListener("change", syncThemeToggle);
+if (typeof systemTheme.addEventListener === "function") {
+  systemTheme.addEventListener("change", syncThemeToggle);
+} else if (typeof systemTheme.addListener === "function") {
+  systemTheme.addListener(syncThemeToggle);
+}
 themeToggle.addEventListener("click", () => {
   const theme = themeToggle.getAttribute("aria-pressed") === "true" ? "light" : "dark";
   themeRoot.dataset.theme = theme;
