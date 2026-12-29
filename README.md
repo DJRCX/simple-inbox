@@ -38,11 +38,11 @@ audio redirects, so this is not a sandbox for untrusted URLs.
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_PATH` | `data/simple_inbox.db` | SQLite file for the inbox |
-| `OPENAI_API_KEY` | Unset | Optionally enables transcription when no usable subtitle text is available |
-| `OPENAI_WHISPER_MODEL` | `whisper-1` | Model sent to the OpenAI audio transcription endpoint |
+| `GROQ_API_KEY` | Unset | [Groq API key](https://console.groq.com/keys) for optional transcription when no usable subtitle text is available |
+| `GROQ_WHISPER_MODEL` | `whisper-large-v3-turbo` | Model sent to Groq's audio transcription endpoint |
 
 The fallback downloads a supported audio file (or an MP4 if no audio-only track
-is available) and sends it to OpenAI, subject to the 25 MB upload limit.
+is available) and sends it to Groq, subject to the 25 MB free-plan upload limit.
 If the fallback is off and a video has no readable subtitle track, the item
 keeps its extracted description and is marked failed with a reason.
 

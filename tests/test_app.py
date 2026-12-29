@@ -190,7 +190,7 @@ def test_overlapping_cues_collapse_rolling_prefix_only():
 @pytest.fixture
 def metadata(monkeypatch):
     monkeypatch.setattr(extractor, "require_public_host", lambda _: None)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     info = {"title": "A video", "description": "Description from source"}
 
     class Downloader:
@@ -234,12 +234,13 @@ def test_english_manual_then_auto_then_other_language(metadata):
 def test_missing_transcript_preserves_metadata(metadata):
     with pytest.raises(ExtractionError, match="No captions or transcript") as caught:
         extractor.extract_video(URL)
+    assert "GROQ_API_KEY" in str(caught.value)
     assert caught.value.title == metadata["title"]
     assert caught.value.caption == metadata["description"]
 
 
 def test_missing_transcript_enables_whisper_when_configured(metadata, monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
 
     def transcribe(url, key):
         assert (url, key) == (URL, "test-key")
@@ -251,7 +252,8 @@ def test_missing_transcript_enables_whisper_when_configured(metadata, monkeypatc
     )
 
 
-def test_whisper_upload_and_cleanup(monkeypatch):
+@pytest.mark.parametrize(("model", "status"), [(None, 200), ("whisper-large-v3", 200), (None, 429)])
+def test_whisper_upload_and_cleanup(monkeypatch, model, status):
     paths = []
 
     class Downloader:
@@ -270,16 +272,23 @@ def test_whisper_upload_and_cleanup(monkeypatch):
             paths.append(self.path)
 
     def post(url, *, headers, files, data, timeout):
-        assert url == "https://api.openai.com/v1/audio/transcriptions"
+        assert url == "https://api.groq.com/openai/v1/audio/transcriptions"
         assert headers == {"Authorization": "Bearer test-key"}
-        assert data == {"model": "test-model"}
+        assert data == {"model": model or "whisper-large-v3-turbo"}
         assert files["file"][1].read() == b"audio"
-        return httpx.Response(200, json={"text": " Spoken text "}, request=httpx.Request("POST", url))
+        return httpx.Response(status, json={"text": " Spoken text "}, request=httpx.Request("POST", url))
 
-    monkeypatch.setenv("OPENAI_WHISPER_MODEL", "test-model")
+    if model is None:
+        monkeypatch.delenv("GROQ_WHISPER_MODEL", raising=False)
+    else:
+        monkeypatch.setenv("GROQ_WHISPER_MODEL", model)
     monkeypatch.setattr(extractor, "YoutubeDL", Downloader)
     monkeypatch.setattr(extractor.httpx, "post", post)
-    assert extractor.transcribe_audio(URL, "test-key") == "Spoken text"
+    if status == 200:
+        assert extractor.transcribe_audio(URL, "test-key") == "Spoken text"
+    else:
+        with pytest.raises(ExtractionError, match="Groq audio transcription failed"):
+            extractor.transcribe_audio(URL, "test-key")
     assert not paths[0].parent.exists()
 
 
