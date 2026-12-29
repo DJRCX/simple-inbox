@@ -251,11 +251,27 @@ def downloader_options():
     }
 
 
+def whisper_format_selector():
+    audio_extensions = "|".join(AUDIO_TYPES)
+
+    def candidates(best, worst, extension):
+        return (
+            f"{best}{extension}[filesize<={MAX_AUDIO_BYTES}]",
+            f"{best}{extension}[filesize<=?{MAX_AUDIO_BYTES}][filesize_approx<={MAX_AUDIO_BYTES}]",
+            f"{worst}{extension}[filesize<=?{MAX_AUDIO_BYTES}][filesize_approx<=?{MAX_AUDIO_BYTES}]",
+        )
+
+    return "/".join((
+        *candidates("bestaudio", "worstaudio", f"[ext~='^({audio_extensions})$']"),
+        *candidates("best", "worst", "[ext=mp4]"),
+    ))
+
+
 def transcribe_audio(url, key):
     with TemporaryDirectory() as directory:
         options = {
             **downloader_options(),
-            "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio[ext=mp3]/best[ext=mp4]",
+            "format": whisper_format_selector(),
             "outtmpl": str(Path(directory) / "audio.%(ext)s"),
             "max_filesize": MAX_AUDIO_BYTES,
         }

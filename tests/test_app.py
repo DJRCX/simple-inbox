@@ -283,6 +283,23 @@ def test_whisper_upload_and_cleanup(monkeypatch):
     assert not paths[0].parent.exists()
 
 
+@pytest.mark.parametrize(("sizes", "picked"), [
+    ([{"filesize": 15_000_000}, {"filesize": 40_000_000}], ["low"]),
+    ([{"filesize_approx": 15_000_000}, {"filesize_approx": 40_000_000}], ["low"]),
+    ([{}, {}], ["low"]),
+    ([{"filesize": 30_000_000}, {"filesize": 40_000_000, "filesize_approx": 20_000_000}], []),
+])
+def test_whisper_format_selector_prefers_audio_that_fits(sizes, picked):
+    formats = [
+        {"format_id": quality, "vcodec": "none", "acodec": "aac", "ext": "m4a", **size}
+        for quality, size in zip(("low", "high"), sizes)
+    ]
+    with extractor.YoutubeDL() as downloader:
+        select = downloader.build_format_selector(extractor.whisper_format_selector())
+        context = {"formats": formats, "incomplete_formats": True}
+        assert [track["format_id"] for track in select(context)] == picked
+
+
 def test_extractor_error_is_clear_and_does_not_expose_raw_details(metadata):
     metadata["error"] = "Video unavailable. Internal details."
     with pytest.raises(ExtractionError, match=r"^The video could not be found or is no longer available\.$"):
