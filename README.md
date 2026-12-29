@@ -31,9 +31,9 @@ sign-in-only links are not supported.
 
 The local server has no authentication and uses a single worker. Keep it bound
 to localhost and submit only trusted public links; do not expose it directly
-to the internet. The initial host and subtitle hosts are checked for public
-addresses, but yt-dlp can follow redirects and this is not a sandbox for
-untrusted URLs.
+to the internet. The initial video host and every subtitle redirect destination
+are checked for public addresses. yt-dlp handles its own video metadata and
+audio redirects, so this is not a sandbox for untrusted URLs.
 
 | Environment variable | Default | Purpose |
 | --- | --- | --- |

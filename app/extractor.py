@@ -11,12 +11,11 @@ from urllib.parse import urlsplit
 
 import httpx
 from yt_dlp import YoutubeDL
-from yt_dlp.networking import Request
-from yt_dlp.networking.exceptions import RequestError
 from yt_dlp.utils import DownloadError
 
 
 MAX_SUBTITLE_BYTES = 10 * 1024 * 1024
+MAX_SUBTITLE_REDIRECTS = 5
 MAX_AUDIO_BYTES = 25_000_000
 AUDIO_TYPES = {"m4a": "audio/mp4", "mp3": "audio/mpeg", "webm": "audio/webm"}
 TIMING = re.compile(r"^(?:\d+:)?\d{2}:\d{2}[.,]\d{3}\s+-->\s+")
@@ -141,15 +140,35 @@ def subtitle_tracks(info):
                             yield source, track
 
 
-def read_subtitle(downloader, track):
+def fetch_subtitle(client, url, headers=None):
+    require_public_host(url)
+    request = client.build_request("GET", url, headers=headers)
+    for hop in range(MAX_SUBTITLE_REDIRECTS + 1):
+        response = client.send(request, stream=True, follow_redirects=False)
+        try:
+            next_request = response.next_request
+            if next_request is not None:
+                if hop == MAX_SUBTITLE_REDIRECTS:
+                    raise ValueError("Subtitle URL redirected too many times.")
+                require_public_host(str(next_request.url))
+                request = next_request
+                continue
+            response.raise_for_status()
+            data = bytearray()
+            for chunk in response.iter_bytes():
+                data.extend(chunk)
+                if len(data) > MAX_SUBTITLE_BYTES:
+                    raise ValueError("Subtitle file is too large.")
+            return data.decode("utf-8-sig")
+        finally:
+            response.close()
+
+
+def read_subtitle(track):
     if track.get("data"):
         return track["data"]
-    require_public_host(track["url"])
-    with downloader.urlopen(Request(track["url"], headers=track.get("http_headers"))) as response:
-        data = response.read(MAX_SUBTITLE_BYTES + 1)
-    if len(data) > MAX_SUBTITLE_BYTES:
-        raise ValueError("Subtitle file is too large.")
-    return data.decode("utf-8-sig")
+    with httpx.Client(timeout=15) as client:
+        return fetch_subtitle(client, track["url"], track.get("http_headers"))
 
 
 def downloader_options():
@@ -221,8 +240,8 @@ def extract_video(url):
         track_failed = False
         for source, track in subtitle_tracks(info):
             try:
-                transcript = parse_subtitles(read_subtitle(downloader, track), track["ext"])
-            except (OSError, ValueError, TypeError, AttributeError, ExtractionError, RequestError):
+                transcript = parse_subtitles(read_subtitle(track), track["ext"])
+            except (OSError, ValueError, TypeError, AttributeError, ExtractionError, httpx.HTTPError):
                 track_failed = True
                 continue
             if transcript:

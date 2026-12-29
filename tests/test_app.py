@@ -3,7 +3,6 @@ import socket
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from yt_dlp.networking.exceptions import RequestError
 from yt_dlp.utils import DownloadError
 
 from app import db, extractor, main
@@ -164,10 +163,11 @@ def metadata(monkeypatch):
                 raise DownloadError(info["error"])
             return info
 
-        def urlopen(self, request):
-            raise RequestError("Unavailable")
-
+    client_class = httpx.Client
     monkeypatch.setattr(extractor, "YoutubeDL", Downloader)
+    monkeypatch.setattr(extractor.httpx, "Client", lambda **kwargs: client_class(
+        transport=httpx.MockTransport(lambda _: httpx.Response(503)), **kwargs,
+    ))
     return info
 
 
@@ -250,3 +250,43 @@ def test_rejects_nonpublic_host(monkeypatch):
     monkeypatch.setattr(extractor.socket, "getaddrinfo", resolve)
     with pytest.raises(ExtractionError, match="Only public video links"):
         extractor.require_public_host("http://localhost")
+
+
+@pytest.mark.parametrize("destination", ["https://cdn.example.org/captions", "http://127.0.0.1/captions"])
+def test_subtitle_redirect_validates_destination_before_request(monkeypatch, destination):
+    requested = []
+
+    def resolve(host, *args, **kwargs):
+        address = "127.0.0.1" if host == "127.0.0.1" else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 80))]
+
+    def send(request):
+        requested.append(str(request.url))
+        if str(request.url) == URL:
+            return httpx.Response(302, headers={"Location": destination})
+        assert "authorization" not in request.headers
+        return httpx.Response(200, text=VTT)
+
+    monkeypatch.setattr(extractor.socket, "getaddrinfo", resolve)
+    with httpx.Client(transport=httpx.MockTransport(send), follow_redirects=True) as client:
+        if "127.0.0.1" in destination:
+            with pytest.raises(ExtractionError, match="Only public video links"):
+                extractor.fetch_subtitle(client, URL)
+            assert requested == [URL]
+        else:
+            assert extractor.fetch_subtitle(client, URL, {"Authorization": "example"}) == VTT
+            assert requested == [URL, destination]
+
+
+def test_subtitle_redirect_has_a_hop_limit(monkeypatch):
+    requested = []
+
+    def send(request):
+        requested.append(str(request.url))
+        return httpx.Response(301, headers={"Location": "/redirect"})
+
+    monkeypatch.setattr(extractor, "require_public_host", lambda _: None)
+    with httpx.Client(transport=httpx.MockTransport(send)) as client:
+        with pytest.raises(ValueError, match="too many times"):
+            extractor.fetch_subtitle(client, URL)
+    assert len(requested) == extractor.MAX_SUBTITLE_REDIRECTS + 1
