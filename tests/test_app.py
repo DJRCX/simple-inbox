@@ -1,0 +1,252 @@
+import socket
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from yt_dlp.networking.exceptions import RequestError
+from yt_dlp.utils import DownloadError
+
+from app import db, extractor, main
+from app.extractor import Extraction, ExtractionError
+
+
+URL = "https://example.org/video"
+VTT = """WEBVTT
+
+NOTE ignore this comment
+
+00:00:01.000 --> 00:00:02.000 align:start
+<c.color>Welcome &amp; hello</c>
+
+00:00:02.000 --> 00:00:03.000
+Welcome &amp; hello
+<00:00:02.300>to the inbox.
+
+00:00:03.000 --> 00:00:04.000
+to the inbox.
+"""
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "inbox.sqlite"))
+    with TestClient(main.app) as client:
+        yield client
+
+
+def test_home_health_and_empty_inbox(client):
+    assert client.get("/health").json() == {"status": "ok"}
+    assert "Save link" in client.get("/").text
+    assert client.get("/static/style.css").status_code == 200
+    assert client.get("/static/app.js").status_code == 200
+    assert client.get("/api/items").json() == []
+
+
+def test_save_extract_and_list_newest_first(client, monkeypatch):
+    extracted = Extraction("Public video", "Description", "Hello world.", "auto_captions")
+    calls = []
+
+    def extract(url):
+        calls.append(url)
+        return extracted
+
+    monkeypatch.setattr(main, "extract_video", extract)
+    response = client.post("/api/items", json={"url": f" {URL} "})
+    assert response.status_code == 201
+    item = response.json()
+    assert item["status"] == "processing"
+    assert item["transcript"] is None
+    assert item["created_at"] and item["updated_at"]
+    assert calls == [URL]
+
+    detail = client.get(f'/api/items/{item["id"]}').json()
+    assert detail == {
+        **item, "url": URL, "status": "ready", "title": "Public video", "caption": "Description",
+        "transcript": "Hello world.", "transcript_source": "auto_captions", "error_reason": None,
+        "updated_at": detail["updated_at"],
+    }
+    assert detail["updated_at"] >= item["created_at"]
+    assert client.post(f'/api/items/{item["id"]}/retry').status_code == 409
+    second = client.post("/api/items", json={"url": "https://example.org/other"}).json()
+    assert [entry["id"] for entry in client.get("/api/items").json()] == [second["id"], item["id"]]
+
+
+@pytest.mark.parametrize("url", ["", "not a URL", "file:///tmp/video", "https://", "https://x:bad/"])
+def test_rejects_malformed_link(client, url):
+    response = client.post("/api/items", json={"url": url})
+    assert response.status_code == 422
+    assert "valid public video URL" in response.json()["detail"]
+    assert client.get("/api/items").json() == []
+
+
+def test_failure_stays_visible_and_can_be_retried_and_deleted(client, monkeypatch):
+    def fail(url):
+        raise ExtractionError("Video is unavailable.", title="Video", caption="Description")
+
+    monkeypatch.setattr(main, "extract_video", fail)
+    item_id = client.post("/api/items", json={"url": URL}).json()["id"]
+    path = f"/api/items/{item_id}"
+    saved = client.get("/api/items").json()
+    assert len(saved) == 1
+    assert saved[0] == client.get(path).json()
+    assert saved[0]["url"] == URL
+    assert saved[0]["status"] == "failed"
+    assert saved[0]["title"] == "Video"
+    assert saved[0]["caption"] == "Description"
+    assert saved[0]["error_reason"] == "Video is unavailable."
+
+    monkeypatch.setattr(main, "extract_video", lambda _: Extraction(transcript="Recovered."))
+    response = client.post(f"{path}/retry")
+    assert response.status_code == 200
+    assert response.json()["status"] == "processing"
+    assert response.json()["error_reason"] is None
+    assert client.get(path).json()["status"] == "ready"
+    assert client.get(path).json()["transcript"] == "Recovered."
+
+    assert client.delete(path).status_code == 204
+    assert client.get(path).status_code == 404
+    assert client.post(f"{path}/retry").status_code == 404
+    assert client.delete(path).status_code == 404
+    assert client.get("/api/items").json() == []
+
+
+def test_interrupted_processing_remains_visible(client):
+    item = db.create_item(URL)
+    db.initialize()
+    saved = client.get(f'/api/items/{item["id"]}').json()
+    assert saved["status"] == "failed"
+    assert "interrupted" in saved["error_reason"]
+
+
+def test_unexpected_failure_does_not_publish_exception_details(client, monkeypatch):
+    def fail(url):
+        raise RuntimeError("Internal details")
+
+    monkeypatch.setattr(main, "extract_video", fail)
+    client.post("/api/items", json={"url": URL})
+    item, = client.get("/api/items").json()
+    assert item["status"] == "failed"
+    assert "unexpected error" in item["error_reason"]
+    assert "Internal details" not in item["error_reason"]
+
+
+@pytest.mark.parametrize(("extension", "content", "expected"), [
+    ("vtt", VTT, "Welcome & hello\nto the inbox."),
+    ("srt", "1\r\n00:01:00,010 --> 00:01:01,120\r\n<i>First.</i>\r\n\r\n"
+     "2\r\n00:01:01,200 --> 00:01:02,000\r\nSecond.", "First.\nSecond."),
+    ("json3", '{"events":[{"segs":[{"utf8":"Hello"},{"utf8":" world"}]},'
+     '{"segs":[{"utf8":"Hello world again"}]},{"tStartMs":500}]}', "Hello world\nagain"),
+    ("vtt", "WEBVTT\n\nNOTE there are no cues\n", ""),
+])
+def test_subtitle_parsing(extension, content, expected):
+    assert extractor.parse_subtitles(content, extension) == expected
+
+
+@pytest.fixture
+def metadata(monkeypatch):
+    monkeypatch.setattr(extractor, "require_public_host", lambda _: None)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    info = {"title": "A video", "description": "Description from source"}
+
+    class Downloader:
+        def __init__(self, options):
+            assert options["skip_download"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def extract_info(self, url, download):
+            assert url == URL and not download
+            if "error" in info:
+                raise DownloadError(info["error"])
+            return info
+
+        def urlopen(self, request):
+            raise RequestError("Unavailable")
+
+    monkeypatch.setattr(extractor, "YoutubeDL", Downloader)
+    return info
+
+
+def test_english_manual_then_auto_then_other_language(metadata):
+    metadata["subtitles"] = {
+        "es": [{"ext": "vtt", "data": VTT}],
+        "en-US": [{"ext": "vtt", "data": VTT}],
+    }
+    metadata["automatic_captions"] = {"en": [{"ext": "vtt", "data": VTT}]}
+    result = extractor.extract_video(URL)
+    assert result == Extraction("A video", "Description from source", "Welcome & hello\nto the inbox.", "subtitles")
+    metadata["subtitles"]["en-US"] = [{"ext": "vtt", "url": "https://example.org/captions.vtt"}]
+    assert extractor.extract_video(URL).transcript_source == "auto_captions"
+    del metadata["automatic_captions"]
+    assert extractor.extract_video(URL).transcript_source == "subtitles"
+
+
+def test_missing_transcript_preserves_metadata(metadata):
+    with pytest.raises(ExtractionError, match="No captions or transcript") as caught:
+        extractor.extract_video(URL)
+    assert caught.value.title == metadata["title"]
+    assert caught.value.caption == metadata["description"]
+
+
+def test_missing_transcript_enables_whisper_when_configured(metadata, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    def transcribe(url, key):
+        assert (url, key) == (URL, "test-key")
+        return "Spoken text"
+
+    monkeypatch.setattr(extractor, "transcribe_audio", transcribe)
+    assert extractor.extract_video(URL) == Extraction(
+        metadata["title"], metadata["description"], "Spoken text", "whisper"
+    )
+
+
+def test_whisper_upload_and_cleanup(monkeypatch):
+    paths = []
+
+    class Downloader:
+        def __init__(self, options):
+            self.path = extractor.Path(options["outtmpl"].replace("%(ext)s", "m4a"))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def extract_info(self, url, download):
+            assert url == URL and download
+            self.path.write_bytes(b"audio")
+            paths.append(self.path)
+
+    def post(url, *, headers, files, data, timeout):
+        assert url == "https://api.openai.com/v1/audio/transcriptions"
+        assert headers == {"Authorization": "Bearer test-key"}
+        assert data == {"model": "test-model"}
+        assert files["file"][1].read() == b"audio"
+        return httpx.Response(200, json={"text": " Spoken text "}, request=httpx.Request("POST", url))
+
+    monkeypatch.setenv("OPENAI_WHISPER_MODEL", "test-model")
+    monkeypatch.setattr(extractor, "YoutubeDL", Downloader)
+    monkeypatch.setattr(extractor.httpx, "post", post)
+    assert extractor.transcribe_audio(URL, "test-key") == "Spoken text"
+    assert not paths[0].parent.exists()
+
+
+def test_extractor_error_is_clear_and_does_not_expose_raw_details(metadata):
+    metadata["error"] = "Video unavailable. Internal details."
+    with pytest.raises(ExtractionError, match=r"^The video could not be found or is no longer available\.$"):
+        extractor.extract_video(URL)
+
+
+def test_rejects_nonpublic_host(monkeypatch):
+    def resolve(*args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]
+
+    monkeypatch.setattr(extractor.socket, "getaddrinfo", resolve)
+    with pytest.raises(ExtractionError, match="Only public video links"):
+        extractor.require_public_host("http://localhost")

@@ -1,0 +1,113 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  color: #222721;
+  background: #f5f6f1;
+  --muted: #555e54;
+  --border: #dce2d9;
+  --accent: #20563e;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+h1, h2, h3, p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 0.18em; }
+button, input { font: inherit; }
+:focus-visible { outline: 3px solid #327d5c; outline-offset: 3px; }
+
+.wrap { width: min(72rem, calc(100% - 3rem)); margin-inline: auto; }
+.masthead { background: #fff; border-bottom: 1px solid var(--border); }
+.brand { display: flex; align-items: center; gap: 0.65rem; padding-block: 1rem; font-weight: 750; }
+.brand-mark {
+  display: grid;
+  width: 2.25rem;
+  height: 2.25rem;
+  place-items: center;
+  border-radius: 0.65rem;
+  background: var(--accent);
+  color: #fff;
+}
+.brand-mark svg { width: 1.45rem; }
+
+.capture { padding-block: clamp(2rem, 6vw, 4rem) 2.25rem; }
+h1 { font-size: clamp(2rem, 5vw, 3.25rem); letter-spacing: -0.05em; line-height: 1.15; }
+.capture > p { margin-block: 0.65rem 1.5rem; color: var(--muted); }
+.capture-controls { display: flex; gap: 0.65rem; max-width: 48rem; }
+input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #aebcaf;
+  border-radius: 0.6rem;
+  padding: 0.8rem 0.9rem;
+  background: #fff;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+  padding: 0.65rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.6rem;
+  color: var(--accent);
+  background: #fff;
+  font-weight: 650;
+}
+button:hover { background: #eef2eb; }
+button:disabled { cursor: wait; opacity: 0.7; }
+.primary { background: var(--accent); border-color: var(--accent); color: #fff; white-space: nowrap; }
+.primary:hover { background: #17432f; }
+.danger { color: #902e2e; }
+
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); gap: 1.2rem; padding-bottom: 2.5rem; align-items: start; }
+.panel { border: 1px solid var(--border); border-radius: 0.85rem; background: #fff; }
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.15rem;
+  border-bottom: 1px solid var(--border);
+}
+.panel-header h2 { font-size: 1rem; }
+.count, .placeholder, .source, .hint { color: var(--muted); }
+.count, .hint { font-size: 0.875rem; }
+.placeholder { padding: 1.2rem; }
+.items { list-style: none; padding: 0; margin: 0; }
+.items li { padding: 0.95rem 1.15rem; }
+.items li + li { border-top: 1px solid var(--border); }
+.items li:last-child { border-radius: 0 0 0.85rem 0.85rem; }
+.items li:has([aria-current="true"]) { background: #eef5ee; }
+.item-top {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+.item-title { color: inherit; font-weight: 700; overflow-wrap: anywhere; }
+.source { display: inline-block; overflow-wrap: anywhere; font-size: 0.85rem; margin-top: 0.4rem; }
+.status {
+  border-radius: 1em;
+  padding: 0.25em 0.6em;
+  font-size: 0.78rem;
+  font-weight: 650;
+  line-height: 1.4;
+  color: #494e3e;
+  background: #eff0e9;
+}
+.status.ready { color: #1d5638; background: #e4f2e8; }
+.status.processing { color: #73500d; background: #fcf1d8; }
+.status.failed { color: #852e2e; background: #fbeaea; }
+.notice { color: #902e2e; margin-top: 0.65rem; overflow-wrap: anywhere; }
+.preview { font-size: 0.85rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.details-body { padding: 1.15rem; }
+.details-body h3 { font-size: 1.35rem; overflow-wrap: anywhere; }
+.details-section { margin-top: 1.25rem; padding-top: 1.2rem; border-top: 1px solid var(--border); }
+.details-section h4 { font-size: 0.95rem; margin: 0 0 0.5rem; }
+.extracted { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+.details-section .hint { margin-bottom: 0.4rem; }
+.actions { display: flex; gap: 0.65rem; margin-block: 1rem 0.35rem; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+@media (max-width: 46rem) {
+  .wrap { width: calc(100% - 2rem); }
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+}
