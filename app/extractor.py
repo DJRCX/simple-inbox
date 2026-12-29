@@ -288,16 +288,16 @@ def transcribe_audio(url, key):
         try:
             with path.open("rb") as audio:
                 response = httpx.post(
-                    "https://api.openai.com/v1/audio/transcriptions",
+                    "https://api.groq.com/openai/v1/audio/transcriptions",
                     headers={"Authorization": f"Bearer {key}"},
                     files={"file": (path.name, audio, AUDIO_TYPES.get(path.suffix[1:], "video/mp4"))},
-                    data={"model": os.environ.get("OPENAI_WHISPER_MODEL", "whisper-1")},
+                    data={"model": os.environ.get("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")},
                     timeout=120,
                 )
                 response.raise_for_status()
                 transcript = response.json()["text"].strip()
         except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError):
-            raise ExtractionError("Audio transcription failed. Check your Whisper configuration and retry.") from None
+            raise ExtractionError("Groq audio transcription failed. Check your Groq configuration and retry.") from None
         if not transcript:
             raise ExtractionError("Audio transcription returned no text.")
         return transcript
@@ -333,15 +333,15 @@ def extract_video(url):
                 continue
             if transcript:
                 return Extraction(title, caption, transcript, source)
-    key = os.environ.get("OPENAI_API_KEY")
+    key = os.environ.get("GROQ_API_KEY")
     if key:
         try:
             return Extraction(title, caption, transcribe_audio(url, key), "whisper")
         except ExtractionError as exc:
             raise ExtractionError(str(exc), title=title, caption=caption) from None
     reason = (
-        "Available subtitles could not be read. Retry or set OPENAI_API_KEY to enable audio transcription."
+        "Available subtitles could not be read. Retry or set GROQ_API_KEY to enable audio transcription."
         if track_failed else
-        "No captions or transcript were available. Set OPENAI_API_KEY to enable audio transcription."
+        "No captions or transcript were available. Set GROQ_API_KEY to enable audio transcription."
     )
     raise ExtractionError(reason, title=title, caption=caption)
