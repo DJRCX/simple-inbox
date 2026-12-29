@@ -141,6 +141,27 @@ def test_subtitle_parsing(extension, content, expected):
     assert extractor.parse_subtitles(content, extension) == expected
 
 
+@pytest.mark.parametrize(("extension", "content"), [
+    ("vtt", "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nGo again.\n\n"
+     "00:00:02.000 --> 00:00:03.000\nGo again.\n\n"
+     "00:00:05.000 --> 00:00:06.000\nGo again.\n"),
+    ("json3", '{"events":[{"tStartMs":1000,"dDurationMs":1000,"segs":[{"utf8":"Go again."}]},'
+     '{"tStartMs":2000,"dDurationMs":1000,"segs":[{"utf8":"Go again."}]},'
+     '{"tStartMs":5000,"dDurationMs":1000,"segs":[{"utf8":"Go again."}]}]}'),
+])
+def test_subtitle_parsing_preserves_repeated_speech_in_independent_cues(extension, content):
+    assert extractor.parse_subtitles(content, extension) == "Go again.\nGo again.\nGo again."
+
+
+def test_overlapping_cues_collapse_rolling_prefix_only():
+    content = (
+        "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nI know\n\n"
+        "00:00:03.000 --> 00:00:05.000\nI know how to go\n\n"
+        "00:00:06.000 --> 00:00:07.000\nI know how to go again\n"
+    )
+    assert extractor.parse_subtitles(content, "vtt") == "I know\nhow to go\nI know how to go again"
+
+
 @pytest.fixture
 def metadata(monkeypatch):
     monkeypatch.setattr(extractor, "require_public_host", lambda _: None)

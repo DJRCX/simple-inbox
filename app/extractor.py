@@ -18,7 +18,9 @@ MAX_SUBTITLE_BYTES = 10 * 1024 * 1024
 MAX_SUBTITLE_REDIRECTS = 5
 MAX_AUDIO_BYTES = 25_000_000
 AUDIO_TYPES = {"m4a": "audio/mp4", "mp3": "audio/mpeg", "webm": "audio/webm"}
-TIMING = re.compile(r"^(?:\d+:)?\d{2}:\d{2}[.,]\d{3}\s+-->\s+")
+CUE_TIME = r"(?:\d+:)?\d{2}:\d{2}[.,]\d{3}"
+TIMING = re.compile(rf"^({CUE_TIME})\s+-->\s+({CUE_TIME})(?:\s|$)")
+INLINE_TIMING = re.compile(rf"<{CUE_TIME}>")
 CUE_MARKUP = re.compile(
     r"</?(?:b|i|u|c(?:\.[^\s<>]+)*|v|lang|ruby|rt|font)(?:\s+[^<>]*)?>"
     r"|<(?:\d+:)?\d{2}:\d{2}\.\d{3}>", re.IGNORECASE
@@ -82,13 +84,23 @@ def require_public_host(url):
         raise ExtractionError("Only public video links are supported.")
 
 
+def milliseconds(timestamp):
+    clock, fraction = timestamp.replace(",", ".").split(".")
+    seconds = 0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + int(part)
+    return seconds * 1000 + int(fraction)
+
+
 def subtitle_cues(content, extension):
     if extension == "json3":
         events = json.loads(content).get("events", [])
         for event in events:
-            yield [
-                "".join(segment.get("utf8", "") for segment in event.get("segs", []))
-            ]
+            start = event.get("tStartMs")
+            duration = event.get("dDurationMs")
+            end = start + duration if start is not None and duration is not None else None
+            text = "".join(segment.get("utf8", "") for segment in event.get("segs", []))
+            yield [text], start, end, bool(event.get("aAppend"))
         return
     content = content.replace("\r\n", "\n").replace("\r", "\n")
     for block in re.split(r"\n[ \t]*\n", content):
@@ -96,30 +108,41 @@ def subtitle_cues(content, extension):
         if lines and lines[0].startswith(("NOTE", "STYLE", "REGION")):
             continue
         for index, line in enumerate(lines):
-            if TIMING.match(line.strip()):
-                yield lines[index + 1:]
+            timing = TIMING.match(line.strip())
+            if timing:
+                start, end = map(milliseconds, timing.groups())
+                text = lines[index + 1:]
+                yield text, start, end, any(INLINE_TIMING.search(line) for line in text)
                 break
 
 
 def parse_subtitles(content, extension):
     transcript = []
     previous_cue = []
-    for cue in subtitle_cues(content, extension):
+    previous_end = None
+    previous_rolling = False
+    for cue, start, end, rolling in subtitle_cues(content, extension):
         lines = []
         for line in "\n".join(cue).splitlines():
             clean = " ".join(html.unescape(CUE_MARKUP.sub("", line)).split())
-            if clean and (not lines or lines[-1] != clean):
+            if clean:
                 lines.append(clean)
         if not lines:
             continue
-        overlap = min(len(previous_cue), len(lines))
+        shared_time = start is not None and previous_end is not None and (
+            start < previous_end or (start == previous_end and (rolling or previous_rolling))
+        )
+        overlap = min(len(previous_cue), len(lines)) if shared_time else 0
         while overlap and previous_cue[-overlap:] != lines[:overlap]:
             overlap -= 1
         new_lines = lines[overlap:]
-        if not overlap and previous_cue and new_lines[0].startswith(previous_cue[-1] + " "):
+        untimed_growth = extension == "json3" and start is None and previous_end is None
+        if (shared_time or untimed_growth) and not overlap and previous_cue and new_lines[0].startswith(previous_cue[-1] + " "):
             new_lines[0] = new_lines[0][len(previous_cue[-1]):].lstrip()
         transcript.extend(new_lines)
         previous_cue = lines
+        previous_end = end
+        previous_rolling = rolling
     return "\n".join(transcript)
 
 
