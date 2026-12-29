@@ -1,5 +1,38 @@
 "use strict";
 
+const themeToggle = document.querySelector("#theme-toggle");
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+const themeKey = "simple-inbox-theme";
+const themeRoot = document.documentElement;
+
+function syncThemeToggle() {
+  const theme = themeRoot.dataset.theme;
+  themeToggle.setAttribute("aria-pressed", String(theme === "dark" || (!theme && systemTheme.matches)));
+}
+
+try {
+  const savedTheme = localStorage.getItem(themeKey);
+  if (savedTheme === "light" || savedTheme === "dark") themeRoot.dataset.theme = savedTheme;
+} catch {
+  // Storage can be unavailable; the current page can still switch themes.
+}
+syncThemeToggle();
+if (typeof systemTheme.addEventListener === "function") {
+  systemTheme.addEventListener("change", syncThemeToggle);
+} else if (typeof systemTheme.addListener === "function") {
+  systemTheme.addListener(syncThemeToggle);
+}
+themeToggle.addEventListener("click", () => {
+  const theme = themeToggle.getAttribute("aria-pressed") === "true" ? "light" : "dark";
+  themeRoot.dataset.theme = theme;
+  syncThemeToggle();
+  try {
+    localStorage.setItem(themeKey, theme);
+  } catch {
+    // Keep the current page's theme without persisting it.
+  }
+});
+
 const form = document.querySelector("#capture-form");
 const urlInput = document.querySelector("#video-url");
 const saveButton = document.querySelector("#save-button");
