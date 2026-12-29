@@ -295,7 +295,9 @@ def test_subtitle_redirect_validates_destination_before_request(monkeypatch, des
                 extractor.fetch_subtitle(client, URL)
             assert requested == [URL]
         else:
-            assert extractor.fetch_subtitle(client, URL, {"Authorization": "example"}) == VTT
+            data, final_url = extractor.fetch_subtitle(client, URL, {"Authorization": "example"})
+            assert data.decode() == VTT
+            assert str(final_url) == destination
             assert requested == [URL, destination]
 
 
@@ -311,3 +313,62 @@ def test_subtitle_redirect_has_a_hop_limit(monkeypatch):
         with pytest.raises(ValueError, match="too many times"):
             extractor.fetch_subtitle(client, URL)
     assert len(requested) == extractor.MAX_SUBTITLE_REDIRECTS + 1
+
+
+def test_subtitle_tracks_prefers_standalone_over_hls_within_language_priority():
+    hls = {"ext": "vtt", "protocol": "m3u8_native", "url": "https://example.org/subs"}
+    direct = {"ext": "srt", "url": "https://example.org/subs.srt"}
+    untranslated = {"ext": "vtt", "url": "https://example.org/es.vtt"}
+    info = {"subtitles": {"en-US": [hls], "en": [direct], "es": [untranslated]}}
+    assert [track for _, track in extractor.subtitle_tracks(info)] == [direct, hls, untranslated]
+
+
+@pytest.mark.parametrize("private_segment", [False, True])
+def test_hls_subtitle_segments_use_final_playlist_url_and_host_validation(monkeypatch, private_segment):
+    requested = []
+    playlist = "https://example.org/subtitles"
+    final_playlist = "https://cdn.example.org/media/subs.m3u8"
+    segment_url = "https://cdn.example.org/media/first.vtt"
+    next_segment = "http://127.0.0.1/second.vtt" if private_segment else "second.vtt"
+    final_segment = "https://cdn.example.org/media/second.vtt"
+
+    def resolve(host, *args, **kwargs):
+        address = "127.0.0.1" if host == "127.0.0.1" else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 80))]
+
+    def send(request):
+        url = str(request.url)
+        requested.append(url)
+        if url == playlist:
+            return httpx.Response(302, headers={"Location": final_playlist})
+        assert "authorization" not in request.headers
+        if url == final_playlist:
+            return httpx.Response(200, text=(
+                f"#EXTM3U\n#EXTINF:4.0,\nfirst.vtt\n#EXTINF:4.0,\n{next_segment}\n#EXT-X-ENDLIST"
+            ))
+        if url == segment_url:
+            return httpx.Response(200, text=VTT)
+        assert url == final_segment
+        return httpx.Response(200, text="WEBVTT\n\n00:00:05.000 --> 00:00:06.000\nSecond segment.")
+
+    monkeypatch.setattr(extractor.socket, "getaddrinfo", resolve)
+    client_class = httpx.Client
+    monkeypatch.setattr(extractor.httpx, "Client", lambda **kwargs: client_class(
+        transport=httpx.MockTransport(send), **kwargs,
+    ))
+    track = {"ext": "vtt", "url": playlist, "http_headers": {"Authorization": "example"}}
+    if private_segment:
+        with pytest.raises(ExtractionError, match="Only public video links"):
+            extractor.read_subtitle(track)
+        assert requested == [playlist, final_playlist, segment_url]
+    else:
+        assert extractor.parse_subtitles(extractor.read_subtitle(track), "vtt") == (
+            "Welcome & hello\nto the inbox.\nSecond segment."
+        )
+        assert requested == [playlist, final_playlist, segment_url, final_segment]
+
+
+def test_empty_hls_subtitle_playlist_is_rejected():
+    track = {"ext": "vtt", "url": URL, "data": "#EXTM3U\n#EXT-X-ENDLIST"}
+    with pytest.raises(ValueError, match="Invalid subtitle playlist segment count"):
+        extractor.read_subtitle(track)

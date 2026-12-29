@@ -7,7 +7,7 @@ import socket
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from yt_dlp import YoutubeDL
@@ -16,6 +16,7 @@ from yt_dlp.utils import DownloadError
 
 MAX_SUBTITLE_BYTES = 10 * 1024 * 1024
 MAX_SUBTITLE_REDIRECTS = 5
+MAX_SUBTITLE_SEGMENTS = 1000
 MAX_AUDIO_BYTES = 25_000_000
 AUDIO_TYPES = {"m4a": "audio/mp4", "mp3": "audio/mpeg", "webm": "audio/webm"}
 CUE_TIME = r"(?:\d+:)?\d{2}:\d{2}[.,]\d{3}"
@@ -146,6 +147,14 @@ def parse_subtitles(content, extension):
     return "\n".join(transcript)
 
 
+def is_hls_track(track):
+    return (
+        track.get("ext") == "m3u8"
+        or (track.get("protocol") or "").startswith("m3u8")
+        or urlsplit(track.get("url") or "").path.lower().endswith(".m3u8")
+    )
+
+
 def subtitle_tracks(info):
     tracks = [
         ("subtitles", info.get("subtitles") or {}),
@@ -153,17 +162,21 @@ def subtitle_tracks(info):
     ]
     for english in (True, False):
         for source, languages in tracks:
+            matches = []
             for language, formats in languages.items():
                 is_english = language.lower().replace("_", "-").split("-")[0] == "en"
                 if is_english != english or language == "live_chat":
                     continue
-                for extension in ("vtt", "srt", "json3"):
-                    for track in formats:
-                        if track.get("ext") == extension and (track.get("url") or track.get("data")):
-                            yield source, track
+                for extension in ("vtt", "srt", "json3", "m3u8"):
+                    matches.extend(
+                        track for track in formats
+                        if track.get("ext") == extension and (track.get("url") or track.get("data"))
+                    )
+            for track in sorted(matches, key=is_hls_track):
+                yield source, track
 
 
-def fetch_subtitle(client, url, headers=None):
+def fetch_subtitle(client, url, headers=None, *, byte_limit=MAX_SUBTITLE_BYTES):
     require_public_host(url)
     request = client.build_request("GET", url, headers=headers)
     for hop in range(MAX_SUBTITLE_REDIRECTS + 1):
@@ -180,18 +193,53 @@ def fetch_subtitle(client, url, headers=None):
             data = bytearray()
             for chunk in response.iter_bytes():
                 data.extend(chunk)
-                if len(data) > MAX_SUBTITLE_BYTES:
+                if len(data) > byte_limit:
                     raise ValueError("Subtitle file is too large.")
-            return data.decode("utf-8-sig")
+            return bytes(data), response.url
         finally:
             response.close()
 
 
+def read_hls_subtitles(client, playlist, playlist_url, headers, track_url, byte_limit):
+    paths = [line for line in map(str.strip, playlist.splitlines())
+             if line and not line.startswith("#")]
+    if not paths or len(paths) > MAX_SUBTITLE_SEGMENTS:
+        raise ValueError("Invalid subtitle playlist segment count.")
+    segments = []
+    for path in paths:
+        url = urljoin(str(playlist_url), path)
+        target = urlsplit(url)
+        same_origin = (target.scheme, target.netloc) == (track_url.scheme, track_url.netloc)
+        segment_headers = headers if same_origin else None
+        data, _ = fetch_subtitle(client, url, segment_headers, byte_limit=byte_limit)
+        byte_limit -= len(data)
+        segment = data.decode("utf-8-sig")
+        if not segment.lstrip().startswith("WEBVTT"):
+            raise ValueError("Subtitle playlist segment is not WebVTT.")
+        segments.append(segment)
+    return "\n\n".join(segments)
+
+
 def read_subtitle(track):
-    if track.get("data"):
-        return track["data"]
+    content = track.get("data")
+    if content and not content.lstrip().startswith("#EXTM3U"):
+        return content
+    url = track.get("url")
+    if not url:
+        raise ValueError("Subtitle playlist has no base URL.")
+    headers = track.get("http_headers")
     with httpx.Client(timeout=15) as client:
-        return fetch_subtitle(client, track["url"], track.get("http_headers"))
+        if content:
+            data = content.encode("utf-8")
+            final_url = httpx.URL(url)
+        else:
+            data, final_url = fetch_subtitle(client, url, headers)
+            content = data.decode("utf-8-sig")
+        if content.lstrip().startswith("#EXTM3U"):
+            return read_hls_subtitles(
+                client, content, final_url, headers, urlsplit(url), MAX_SUBTITLE_BYTES - len(data),
+            )
+        return content
 
 
 def downloader_options():
