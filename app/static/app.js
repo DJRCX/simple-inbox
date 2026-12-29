@@ -1,0 +1,202 @@
+"use strict";
+
+const form = document.querySelector("#capture-form");
+const urlInput = document.querySelector("#video-url");
+const saveButton = document.querySelector("#save-button");
+const formError = document.querySelector("#form-error");
+const list = document.querySelector("#items");
+const count = document.querySelector("#count");
+const inboxMessage = document.querySelector("#inbox-message");
+const detail = document.querySelector("#detail");
+const labels = { processing: "Processing", ready: "Ready", failed: "Failed" };
+let items = [];
+let previousList;
+let previousDetail;
+let pollTimer;
+let refreshGeneration = 0;
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function badge(status) {
+  return element("span", `status ${status}`, labels[status]);
+}
+
+function sourceLink(url) {
+  const link = element("a", "source", url);
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
+async function request(path, options) {
+  const response = await fetch(`/api/items${path}`, options);
+  if (response.status === 204) return null;
+  const result = await response.json();
+  if (!response.ok) {
+    throw new Error(typeof result.detail === "string" ? result.detail : "The request failed. Try again.");
+  }
+  return result;
+}
+
+function selectedId() {
+  return Number(location.hash.match(/^#item-(\d+)$/)?.[1]) || null;
+}
+
+function renderList() {
+  const id = selectedId();
+  const state = JSON.stringify([id, items]);
+  if (state === previousList) return;
+  previousList = state;
+  inboxMessage.hidden = items.length > 0;
+  inboxMessage.textContent = "No saved items yet. Save a public video link to get started.";
+  count.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
+  list.replaceChildren(...items.map((item) => {
+    const row = element("li");
+    const top = element("div", "item-top");
+    const title = element("a", "item-title", item.title || item.url);
+    title.href = `#item-${item.id}`;
+    if (item.id === id) title.setAttribute("aria-current", "true");
+    top.append(title, badge(item.status));
+    row.append(top, sourceLink(item.url));
+    if (item.error_reason) row.append(element("p", "notice preview", item.error_reason));
+    return row;
+  }));
+}
+
+function extractedSection(title, text, emptyText, hint) {
+  const section = element("section", "details-section");
+  section.append(element("h4", "", title));
+  if (hint) section.append(element("p", "hint", hint));
+  section.append(element("p", text ? "extracted" : "hint", text || emptyText));
+  return section;
+}
+
+function renderDetail() {
+  const id = selectedId();
+  const item = items.find((entry) => entry.id === id);
+  const state = JSON.stringify([id, item]);
+  if (state === previousDetail) return;
+  previousDetail = state;
+  const header = element("div", "panel-header");
+  const heading = element("h2", "", "Saved item");
+  heading.id = "detail-heading";
+  header.append(heading);
+  if (!item) {
+    detail.replaceChildren(header, element("p", "placeholder", id
+      ? "This item is not in your inbox."
+      : "Select a video in your inbox to see its source and extracted text."));
+    return;
+  }
+  header.append(badge(item.status));
+  const body = element("div", "details-body");
+  body.append(element("h3", "", item.title || "Video link"), sourceLink(item.url));
+  if (item.error_reason) body.append(element("p", "notice", item.error_reason));
+  if (item.status === "processing") body.append(element("p", "hint", "Extracting video text…"));
+  const error = element("p", "notice");
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  const actions = element("div", "actions");
+  if (item.status === "failed") {
+    const retry = element("button", "", "Retry");
+    retry.addEventListener("click", () => performAction(retry, error, `/${id}/retry`, "POST"));
+    actions.append(retry);
+  }
+  const remove = element("button", "danger", "Delete");
+  remove.addEventListener("click", () => {
+    if (window.confirm("Delete this saved item?")) {
+      performAction(remove, error, `/${id}`, "DELETE");
+    }
+  });
+  actions.append(remove);
+  body.append(actions, error, extractedSection("Caption / description", item.caption,
+    "No description available.", "Extracted from the video source."), extractedSection(
+    "Transcript", item.transcript, "No transcript available.",
+    item.transcript_source === "auto_captions"
+      ? "Extracted from auto-generated captions, which may contain errors."
+      : item.transcript_source === "whisper"
+        ? "Transcribed automatically from the video audio and may contain errors."
+        : "Extracted from the video source.",
+  ));
+  detail.replaceChildren(header, body);
+}
+
+function render() {
+  renderList();
+  renderDetail();
+}
+
+async function refresh() {
+  clearTimeout(pollTimer);
+  const generation = ++refreshGeneration;
+  try {
+    const result = await request("");
+    if (generation !== refreshGeneration) return;
+    items = result;
+    if (inboxMessage.dataset.error) previousList = undefined;
+    delete inboxMessage.dataset.error;
+    render();
+    if (items.some((item) => item.status === "processing")) {
+      pollTimer = setTimeout(refresh, 1800);
+    }
+  } catch {
+    if (generation !== refreshGeneration) return;
+    inboxMessage.textContent = "Could not load the inbox. Trying again…";
+    inboxMessage.dataset.error = "true";
+    inboxMessage.hidden = false;
+    pollTimer = setTimeout(refresh, 4000);
+  }
+}
+
+async function performAction(button, error, path, method) {
+  button.disabled = true;
+  error.hidden = true;
+  try {
+    await request(path, { method });
+    if (method === "DELETE" && path === `/${selectedId()}`) {
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+    await refresh();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  saveButton.disabled = true;
+  formError.hidden = true;
+  try {
+    const item = await request("", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: urlInput.value }),
+    });
+    form.reset();
+    items = [item, ...items.filter((entry) => entry.id !== item.id)];
+    render();
+    await refresh();
+  } catch (err) {
+    formError.textContent = err.message;
+    formError.hidden = false;
+  } finally {
+    saveButton.disabled = false;
+  }
+});
+
+window.addEventListener("hashchange", () => {
+  render();
+  if (selectedId()) {
+    detail.focus({ preventScroll: true });
+    if (matchMedia("(max-width: 46rem)").matches) detail.scrollIntoView();
+  }
+});
+refresh();

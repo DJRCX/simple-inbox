@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Simple Inbox</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="wrap brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+          <path d="M4 12.5 6.5 6h11l2.5 6.5V18H4z M4 12.5h5l1.5 2h3l1.5-2h5"/>
+        </svg>
+      </span>
+      Simple Inbox
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="capture" aria-labelledby="heading">
+      <h1 id="heading">Save a video link</h1>
+      <p>Keep the original link, description, and transcript in one place.</p>
+      <form id="capture-form">
+        <label class="sr-only" for="video-url">Public video URL</label>
+        <div class="capture-controls">
+          <input id="video-url" name="url" type="url" placeholder="https://…" maxlength="4096" required>
+          <button id="save-button" class="primary" type="submit">Save link</button>
+        </div>
+        <p id="form-error" class="notice" role="alert" hidden></p>
+      </form>
+    </section>
+    <div class="workspace">
+      <section class="panel" aria-labelledby="inbox-heading">
+        <div class="panel-header">
+          <h2 id="inbox-heading">Inbox</h2>
+          <span id="count" class="count"></span>
+        </div>
+        <p id="inbox-message" class="placeholder" role="status">Loading your inbox…</p>
+        <ul id="items" class="items"></ul>
+      </section>
+      <section id="detail" class="panel" aria-labelledby="detail-heading" tabindex="-1">
+        <div class="panel-header"><h2 id="detail-heading">Saved item</h2></div>
+        <p class="placeholder">Select a video in your inbox to see its source and extracted text.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
