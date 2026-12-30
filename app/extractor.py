@@ -264,6 +264,7 @@ def whisper_format_selector():
     return "/".join((
         *candidates("bestaudio", "worstaudio", f"[ext~='^({audio_extensions})$'][acodec!=?none]"),
         *candidates("best", "worst", "[ext=mp4][acodec!=none]"),
+        *candidates("best", "worst", "[ext=mp4][acodec!=?none]"),
     ))
 
 

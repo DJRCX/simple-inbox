@@ -344,7 +344,8 @@ def test_whisper_format_selector_prefers_audio_that_fits(sizes, picked):
     ([("m4a", "aac", "none"), ("mp4", "aac", "h264")], [0]),
     ([("mp4", None, "none"), ("mp4", "aac", "h264")], [0]),
     ([("mp4", "aac", "h264"), ("mp4", "none", "av1"), ("mp4", None, None)], [0]),
-    ([("mp4", "none", "av1"), ("mp4", None, None)], []),
+    ([("mp4", None, None), ("mp4", "none", "av1")], [0]),
+    ([("mp4", "none", "av1")], []),
     ([], []),
 ])
 def test_whisper_selector_requires_audio_for_mp4_fallback(tracks, picked):
