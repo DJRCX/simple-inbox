@@ -23,12 +23,6 @@ with captions and choose **Save link**, then click the saved item's title to
 open it. Processing happens in the background. If the video cannot be read,
 the item stays in the inbox with an explanation and a **Retry** option.
 
-Which videos work depends on yt-dlp and the source site's current restrictions.
-Some platforms (notably YouTube) may require a supported JavaScript runtime and
-extra yt-dlp components; see the
-[yt-dlp setup guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Private and
-sign-in-only links are not supported.
-
 The local server has no authentication and uses a single worker. Keep it bound
 to localhost and submit only trusted public links; do not expose it directly
 to the internet. The initial video host and every subtitle redirect destination
@@ -45,6 +39,23 @@ The fallback downloads a supported audio file (or an MP4 if no audio-only track
 is available) and sends it to Groq, subject to the 25 MB free-plan upload limit.
 If the fallback is off and a video has no readable subtitle track, the item
 keeps its extracted description and is marked failed with a reason.
+
+## Supported platforms
+
+| Platform | Public video links |
+| --- | --- |
+| YouTube | Individual videos. Some require a JavaScript runtime and extra components; see the [yt-dlp setup guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS). |
+| Facebook | Individual videos and reels when Facebook serves the media without sign-in. Some reels do not provide usable audio. |
+| Instagram | Reels and single-video posts, not carousels. |
+| X / Twitter | Video posts. For posts with multiple videos, use a specific video URL, such as one ending in `/video/1`. |
+| TikTok | Individual videos when TikTok allows access from the server. |
+| Threads | Public links on `threads.com` and `threads.net` are not supported. |
+
+Use a link to one video rather than to a playlist or carousel. Social media
+posts rarely expose public captions, so set `GROQ_API_KEY` for transcripts when
+captions are missing and downloadable audio is available. Private and sign-in-only
+links are not supported, and platforms may rate-limit or block requests from
+the server's IP even for public posts.
 
 ## Tests
 

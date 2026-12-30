@@ -1,4 +1,5 @@
 import socket
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -252,6 +253,36 @@ def test_missing_transcript_enables_whisper_when_configured(metadata, monkeypatc
     )
 
 
+@pytest.mark.parametrize(("url", "kind"), [
+    ("https://www.instagram.com/reel/CDUMkliABpa/", None),
+    ("https://www.instagram.com/p/BQ0eAlwhDrw/", "playlist"),
+    ("https://x.com/CTVJLaidlaw/status/1600649710662213632", "multi_video"),
+])
+def test_social_video_extraction(monkeypatch, url, kind):
+    info = {"title": "Video by a creator", "description": "Text from the post"}
+    if kind:
+        info.update(_type=kind, entries=[{}, {}])
+    downloader = MagicMock()
+    extract_info = downloader.return_value.__enter__.return_value.extract_info
+    extract_info.return_value = info
+    transcribe = MagicMock(return_value="Words spoken in the video.")
+    monkeypatch.setattr(extractor, "require_public_host", lambda _: None)
+    monkeypatch.setattr(extractor, "YoutubeDL", downloader)
+    monkeypatch.setattr(extractor, "transcribe_audio", transcribe)
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+
+    if kind:
+        with pytest.raises(ExtractionError, match=r"^Enter a link to a single public video\.$"):
+            extractor.extract_video(url)
+        transcribe.assert_not_called()
+    else:
+        assert extractor.extract_video(url) == Extraction(
+            info["title"], info["description"], "Words spoken in the video.", "whisper"
+        )
+        transcribe.assert_called_once_with(url, "test-key")
+    extract_info.assert_called_once_with(url, download=False)
+
+
 @pytest.mark.parametrize(("model", "status"), [(None, 200), ("whisper-large-v3", 200), (None, 429)])
 def test_whisper_upload_and_cleanup(monkeypatch, model, status):
     paths = []
@@ -307,6 +338,43 @@ def test_whisper_format_selector_prefers_audio_that_fits(sizes, picked):
         select = downloader.build_format_selector(extractor.whisper_format_selector())
         context = {"formats": formats, "incomplete_formats": True}
         assert [track["format_id"] for track in select(context)] == picked
+
+
+@pytest.mark.parametrize(("tracks", "picked"), [
+    ([("m4a", "aac", "none"), ("mp4", "aac", "h264")], [0]),
+    ([("mp4", None, "none"), ("mp4", "aac", "h264")], [0]),
+    ([("mp4", "aac", "h264"), ("mp4", "none", "av1"), ("mp4", None, None)], [0]),
+    ([("mp4", "none", "av1"), ("mp4", None, None)], []),
+    ([], []),
+])
+def test_whisper_selector_requires_audio_for_mp4_fallback(tracks, picked):
+    formats = [
+        {"format_id": idx, "ext": ext, "acodec": audio, "vcodec": video}
+        for idx, (ext, audio, video) in enumerate(tracks)
+    ]
+    with extractor.YoutubeDL() as downloader:
+        select = downloader.build_format_selector(extractor.whisper_format_selector())
+        context = {"formats": formats, "incomplete_formats": False}
+        assert [track["format_id"] for track in select(context)] == picked
+
+
+@pytest.mark.parametrize(("message", "expected"), [
+    ("Only available to registered users.", "The video is private or the site requires sign-in."),
+    ("Login required.", "The video is private or the site requires sign-in."),
+    ("Authentication is required.", "The video is private or the site requires sign-in."),
+    ("Use --cookies to access this post.", "The video is private or the site requires sign-in."),
+    ("No video found. See --cookies for authentication.", "No video was found at this link."),
+    ("No video could be found in this tweet.", "No video was found at this link."),
+    ("Your IP address is blocked.", "The site blocked access from this server. Try again later."),
+    ("Blocked from accessing this post.", "The site blocked access from this server. Try again later."),
+    ("Rate-limit exceeded.", "The site blocked access from this server. Try again later."),
+    ("Too Many Requests.", "The site blocked access from this server. Try again later."),
+])
+def test_social_video_errors(metadata, message, expected):
+    metadata["error"] = message
+    with pytest.raises(ExtractionError) as caught:
+        extractor.extract_video(URL)
+    assert str(caught.value) == expected
 
 
 def test_extractor_error_is_clear_and_does_not_expose_raw_details(metadata):
