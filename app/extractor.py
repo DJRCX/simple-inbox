@@ -252,7 +252,7 @@ def downloader_options():
 
 
 def whisper_format_selector():
-    audio_extensions = "|".join(AUDIO_TYPES)
+    audio_extensions = "|".join((*AUDIO_TYPES, "mp4"))
 
     def candidates(best, worst, extension):
         return (
@@ -262,8 +262,9 @@ def whisper_format_selector():
         )
 
     return "/".join((
-        *candidates("bestaudio", "worstaudio", f"[ext~='^({audio_extensions})$']"),
-        *candidates("best", "worst", "[ext=mp4]"),
+        *candidates("bestaudio", "worstaudio", f"[ext~='^({audio_extensions})$'][acodec!=?none]"),
+        *candidates("best", "worst", "[ext=mp4][acodec!=none]"),
+        *candidates("best", "worst", "[ext=mp4][acodec!=?none]"),
     ))
 
 
@@ -307,7 +308,13 @@ def video_error(error):
     message = str(error).lower()
     if "unsupported url" in message:
         return "This video link is not supported."
-    if any(term in message for term in ("private", "sign in", "log in", "login")):
+    if any(term in message for term in ("ip address is blocked", "blocked from accessing", "rate-limit", "too many requests")):
+        return "The site blocked access from this server. Try again later."
+    if any(term in message for term in ("private", "sign in", "log in", "login", "registered users")):
+        return "The video is private or the site requires sign-in."
+    if "no video" in message:
+        return "No video was found at this link."
+    if any(term in message for term in ("authentication", "cookies")):
         return "The video is private or the site requires sign-in."
     if any(term in message for term in ("unavailable", "not available", "404", "removed")):
         return "The video could not be found or is no longer available."
