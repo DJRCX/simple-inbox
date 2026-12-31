@@ -219,7 +219,9 @@ def test_upload_extract_and_serve_image(client, monkeypatch, tmp_path, filename,
         assert headers["Authorization"] == "Bearer test-key"
         assert timeout == 60
         assert json["model"] == "qwen/qwen3.8-27b"
+        assert json["max_completion_tokens"] == 600
         content = json["messages"][0]["content"]
+        assert "only one uploaded image" in content[0]["text"]
         assert "repository names, commands, URLs" in content[0]["text"]
         assert content[1]["image_url"]["url"] == f"data:{mime_type};base64,{base64.b64encode(image).decode()}"
         return groq_response(expected)
