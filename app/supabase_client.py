@@ -2,7 +2,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from urllib.parse import quote
 from uuid import UUID
 
@@ -94,7 +94,7 @@ def initialize(config):
     try:
         _service_request(
             config, "PATCH", ITEMS,
-            params={"status": "eq.processing", "updated_at": f"lt.{(now - timedelta(hours=1)).isoformat()}"},
+            params={"status": "eq.processing"},
             json={"status": "failed", "error_reason": "Processing was interrupted. Retry to try again.",
                   "updated_at": now.isoformat()},
         )

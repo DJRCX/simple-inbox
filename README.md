@@ -77,9 +77,10 @@ Storage. It does not move your existing SQLite items or local files.
 | `SUPABASE_SERVICE_ROLE_KEY` | Server-only project's `service_role` key or secret key; never share it with clients or commit it |
 | `SUPABASE_STORAGE_BUCKET` | Optional bucket ID; defaults to `simple-inbox`. If choosing a different ID, replace the bucket ID in the migration before applying it. Ensure the configured bucket is private. |
 
-Items that have been processing for more than one hour when the Supabase-backed
-app starts are marked failed so they can be retried. Supabase sign-in does not
-sandbox media extraction: still submit only trusted public links.
+The Supabase-backed app marks all processing items as failed at startup so they
+can be retried, just as in local mode. Run one app instance with one worker to
+avoid interrupting work in another instance. Supabase sign-in does not sandbox
+media extraction: still submit only trusted public links.
 
 ## Supported platforms
 

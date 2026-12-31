@@ -46,9 +46,12 @@ def remote(monkeypatch, tmp_path):
         assert request.headers["authorization"] == "Bearer server-key"
         if path == "/rest/v1/items":
             params = request.url.params
-            if "updated_at" in params:
-                assert request.method == "PATCH" and params["status"] == "eq.processing"
-                assert params["updated_at"].startswith("lt.")
+            if request.method == "PATCH" and "id" not in params:
+                assert dict(params) == {"status": "eq.processing"}
+                change = json.loads(request.content)
+                for row in rows.values():
+                    if row["status"] == "processing":
+                        row.update(change)
                 return httpx.Response(204)
             if request.method == "POST":
                 record = json.loads(request.content)
@@ -109,6 +112,20 @@ def test_supabase_config_me_and_startup(remote):
             "mode": "supabase", "user": {"id": USER_A, "email": "a@example.com"},
         }
         assert not list(remote.path.iterdir())
+
+
+def test_startup_recovers_processing_items_for_all_users(remote):
+    remote.rows.update({
+        1: {"user_id": USER_A, "status": "processing", "updated_at": "2000-01-01T00:00:00Z"},
+        2: {"user_id": USER_B, "status": "processing", "updated_at": "2099-01-01T00:00:00Z"},
+        3: {"user_id": USER_A, "status": "ready", "updated_at": "2000-01-01T00:00:00Z"},
+    })
+    with TestClient(main.app):
+        for item_id in (1, 2):
+            row = remote.rows[item_id]
+            assert row["status"] == "failed"
+            assert row["error_reason"] == "Processing was interrupted. Retry to try again."
+        assert remote.rows[3]["status"] == "ready"
 
 
 @pytest.mark.parametrize("key", ["SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"])
