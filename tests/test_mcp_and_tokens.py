@@ -81,8 +81,6 @@ def test_streamable_http_transport(local):
     assert empty_batch.json()["error"]["code"] == -32600
     assert rpc(local, "unsupported").json()["error"]["code"] == -32601
     assert rpc(local, "tools/call", {"name": "unknown"}).json()["error"]["code"] == -32602
-    assert rpc(local, "tools/call", {"name": "get_item", "arguments": {"item_id": True}}).json()["error"]["code"] == -32602
-    assert rpc(local, "tools/call", {"name": "list_recent_items", "arguments": {"limit": 0}}).json()["error"]["code"] == -32602
     assert rpc(local, "ping", headers={"MCP-Protocol-Version": "invalid"}).status_code == 400
     assert rpc(local, "ping", headers={"Origin": "https://other.example"}).status_code == 403
     assert rpc(local, "ping", headers={"Origin": "http://localhost"}).status_code == 200
@@ -108,6 +106,27 @@ def test_json_rpc_batch(local):
     assert second["id"] == "second" and second["error"]["code"] == -32601
     assert third["id"] == 3 and payload(third["result"]) == {"items": []}
     assert invalid["id"] is None and invalid["error"]["code"] == -32600
+
+
+@pytest.mark.parametrize(("name", "arguments", "errors"), [
+    ("get_item", {"item_id": True}, ("item_id: Input should be a valid integer",)),
+    ("list_recent_items", {"limit": 0}, ("limit: Input should be greater than or equal to 1",)),
+    ("search_inbox", {"limit": 101}, ("query: Field required", "limit: Input should be less than or equal to 100")),
+    ("delete_item", [], ("arguments: Input should be a valid dictionary",)),
+    ("list_recent_items", {"unexpected": "private-value"}, ("unexpected: Extra inputs are not permitted",)),
+])
+def test_invalid_arguments_are_tool_errors(local, name, arguments, errors):
+    response = rpc(local, "tools/call", {"name": name, "arguments": arguments})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["jsonrpc"] == "2.0" and body["id"] == 1
+    assert "error" not in body
+    result = body["result"]
+    assert result["isError"] is True
+    content, = result["content"]
+    assert content["type"] == "text"
+    assert all(error in content["text"] for error in errors)
+    assert "private-value" not in content["text"]
 
 
 def test_local_mcp_tools(local):

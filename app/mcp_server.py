@@ -70,6 +70,14 @@ def call_tool(name, arguments, inbox, delete_item):
     return {"deleted": True, "item_id": arguments.item_id}
 
 
+def validation_error_text(error):
+    details = []
+    for issue in error.errors(include_url=False, include_input=False, include_context=False):
+        field = ".".join(map(str, issue["loc"])) or "arguments"
+        details.append(f"{field}: {issue['msg']}")
+    return "Invalid tool arguments:\n" + "\n".join(details)
+
+
 def handle_message(message, inbox, delete_item):
     if isinstance(message, Response):
         return message
@@ -121,14 +129,15 @@ def handle_request(message, inbox, delete_item):
             return rpc_error(request_id, -32602, "Unknown tool")
         try:
             arguments = TOOLS[name][1].model_validate(params.get("arguments", {}))
-        except ValidationError:
-            return rpc_error(request_id, -32602, "Invalid tool arguments")
-        try:
-            payload = call_tool(name, arguments, inbox, delete_item)
-        except HTTPException as exc:
-            result = {"content": [{"type": "text", "text": exc.detail}], "isError": True}
+        except ValidationError as exc:
+            result = {"content": [{"type": "text", "text": validation_error_text(exc)}], "isError": True}
         else:
-            result = {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
+            try:
+                payload = call_tool(name, arguments, inbox, delete_item)
+            except HTTPException as exc:
+                result = {"content": [{"type": "text", "text": exc.detail}], "isError": True}
+            else:
+                result = {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
     else:
         return rpc_error(request_id, -32601, "Method not found")
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
