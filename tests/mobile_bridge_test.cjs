@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const {
   normalizeApiBaseUrl, apiUrl, extractSharedUrl, createShareIntake,
-  isNativeCapacitor, getApiBaseUrl, setApiBaseUrl,
+  isNativeCapacitor, getApiBaseUrl, setApiBaseUrl, SessionExpiredError,
 } = require("../app/static/mobile-bridge.js");
 
 test("normalizes API bases and preserves same-origin paths without configuration", () => {
@@ -79,6 +79,39 @@ test("saves shares immediately when ready and drains an auth queue in order", as
     ["shared.pdf", "application/pdf", "file bytes"],
     ["screenshot.png", "image/png", "file bytes"],
   ]);
+  assert.deepEqual(messages.at(-1), ["Shared item saved."]);
+});
+
+test("retries an in-flight share before later shares after signing back in", async () => {
+  const attempted = [];
+  const saved = [];
+  const messages = [];
+  const reason = "Shared item waiting. Sign in to save it.";
+  let signedIn = true;
+  let rejectSave;
+  const intake = createShareIntake({
+    waitingReason: () => signedIn ? "" : reason,
+    saveLink: async (url) => {
+      attempted.push(url);
+      if (attempted.length === 1) await new Promise((_, reject) => { rejectSave = reject; });
+      saved.push(url);
+    },
+    report: (...message) => messages.push(message),
+  });
+  const first = "https://example.org/first";
+  const second = "https://example.org/second";
+  const saving = intake.receive({ text: first });
+  await intake.receive({ text: second });
+  signedIn = false;
+  rejectSave(new SessionExpiredError("Sign in to continue."));
+  await saving;
+  assert.deepEqual(attempted, [first]);
+  assert.deepEqual(saved, []);
+  assert.deepEqual(messages.at(-1), [reason]);
+  signedIn = true;
+  await intake.flush();
+  assert.deepEqual(attempted, [first, first, second]);
+  assert.deepEqual(saved, [first, second]);
   assert.deepEqual(messages.at(-1), ["Shared item saved."]);
 });
 

@@ -1,7 +1,8 @@
 "use strict";
 
-const { apiUrl, createShareIntake, getApiBaseUrl, isNativeCapacitor, normalizeApiBaseUrl, setApiBaseUrl } =
-  window.SimpleInboxMobile;
+const {
+  apiUrl, createShareIntake, getApiBaseUrl, isNativeCapacitor, normalizeApiBaseUrl, setApiBaseUrl, SessionExpiredError,
+} = window.SimpleInboxMobile;
 const themeToggle = document.querySelector("#theme-toggle");
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 const themeKey = "simple-inbox-theme";
@@ -104,6 +105,7 @@ let filteredResults;
 let authConfig;
 let session;
 let sessionGeneration = 0;
+let expiredSessionGeneration;
 let refreshSession;
 let signingUp = false;
 let detailObjectURL;
@@ -243,8 +245,12 @@ async function authenticatedFetch(path, options) {
       response = await send(session.access_token);
     }
     if (response.status === 401 && generation === sessionGeneration) {
+      expiredSessionGeneration = generation;
       showSignIn("Your session has expired. Sign in again to continue.");
     }
+  }
+  if (response.status === 401 && generation === expiredSessionGeneration) {
+    throw new SessionExpiredError("Sign in to continue.");
   }
   if (generation !== sessionGeneration) throw new Error("Sign in to continue.");
   return response;

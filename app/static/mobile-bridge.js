@@ -64,6 +64,8 @@
     return new root.File([bytes], filename, { type: mimeType });
   }
 
+  class SessionExpiredError extends Error {}
+
   function createShareIntake({ waitingReason, saveLink, saveFile, report }) {
     const queue = [];
     let flushing = false;
@@ -85,7 +87,8 @@
             else await saveFile(decodeBase64ToFile(item.base64, item.filename, item.mimeType));
             report("Shared item saved.");
           } catch (error) {
-            report(error.message || "Could not save the shared item.", true);
+            if (error instanceof SessionExpiredError) queue.unshift(item);
+            else report(error.message || "Could not save the shared item.", true);
           }
         }
       } finally {
@@ -122,6 +125,6 @@
 
   return {
     normalizeApiBaseUrl, isNativeCapacitor, getApiBaseUrl, setApiBaseUrl, apiUrl,
-    extractSharedUrl, decodeBase64ToFile, createShareIntake,
+    extractSharedUrl, decodeBase64ToFile, createShareIntake, SessionExpiredError,
   };
 });
