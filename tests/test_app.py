@@ -53,6 +53,45 @@ def test_home_health_and_empty_inbox(client):
     assert client.get("/api/items").json() == []
 
 
+def test_web_manifest(client):
+    response = client.get("/manifest.webmanifest")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/manifest+json"
+    assert response.json()["name"] == "Simple Inbox"
+    for icon in response.json()["icons"]:
+        assert client.get(icon["src"]).status_code == 200
+
+
+def test_cors_configuration(client, monkeypatch):
+    headers = {"Origin": "https://localhost"}
+    monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
+    assert "access-control-allow-origin" not in client.get("/api/items", headers=headers).headers
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", " https://localhost, ,capacitor://localhost ")
+    response = client.options("/api/items", headers={
+        **headers,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization, content-type",
+    })
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == headers["Origin"]
+    assert response.headers["access-control-allow-methods"] == "GET, POST, DELETE, OPTIONS"
+    assert "access-control-allow-credentials" not in response.headers
+    assert client.get("/api/items", headers=headers).headers["access-control-allow-origin"] == headers["Origin"]
+
+    response = client.options("/api/items", headers={
+        "Origin": "https://untrusted.example",
+        "Access-Control-Request-Method": "POST",
+    })
+    assert response.status_code == 400
+    assert "access-control-allow-origin" not in response.headers
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "*")
+    response = client.get("/api/items", headers=headers)
+    assert response.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-credentials" not in response.headers
+
+
 @pytest.mark.parametrize(("item_type", "field", "text"), [
     ("video", "title", "titlemarker"),
     ("image", "summary", "summarymarker"),

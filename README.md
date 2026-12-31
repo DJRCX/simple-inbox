@@ -115,10 +115,40 @@ captions are missing and downloadable audio is available. Private and sign-in-on
 links are not supported, and platforms may rate-limit or block requests from
 the server's IP even for public posts.
 
+## Mobile & Android (Capacitor)
+
+The Android app uses your existing Simple Inbox backend. Set
+`ALLOWED_ORIGINS=https://localhost` on the server and restart it; that is the
+bundled Android WebView's origin. If you customize the WebView origin, add its
+exact origin to the comma-separated allowlist. CORS is not authentication:
+use [Supabase mode](#optional-supabase-mode) and HTTPS when hosting publicly.
+
+In the app, tap **Server URL** and enter the backend's HTTPS base URL (for
+example, `https://inbox.example.com`, without `/api`). On Android, choose
+**Share → Simple Inbox** to save a supported video link, PNG, JPG, WebP, or PDF
+(files up to 10 MB). If you aren't signed in, keep the app open and sign in to
+save the pending share. The web app still uses its own server by default.
+
+Build the debug APK with Node.js 22, npm, JDK 21, and Android SDK Platform 35
+(set `JAVA_HOME` and `ANDROID_HOME` accordingly):
+
+```sh
+cd mobile
+npm ci
+npm run sync
+npx cap sync android
+cd android
+./gradlew assembleDebug
+```
+
+The APK is at `mobile/android/app/build/outputs/apk/debug/app-debug.apk`.
+Repeat the two sync commands after changing web assets.
+
 ## Tests
 
 ```sh
 python -m pytest -v
+node --test tests/ai_markdown_test.cjs tests/mobile_bridge_test.cjs
 ```
 
 The tests use an isolated SQLite file and mock external services, including Supabase.

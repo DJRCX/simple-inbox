@@ -1,12 +1,14 @@
 import logging
 import os
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBearer
 from fastapi.staticfiles import StaticFiles
@@ -33,8 +35,27 @@ async def lifespan(app):
     yield
 
 
+class ConfiguredCORS:
+    def __init__(self, app):
+        self.app = app
+
+    @lru_cache(maxsize=1)
+    def middleware(self, raw_origins):
+        origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
+        return CORSMiddleware(
+            self.app,
+            allow_origins=origins,
+            allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type"],
+        ) if origins else self.app
+
+    async def __call__(self, scope, receive, send):
+        await self.middleware(os.environ.get("ALLOWED_ORIGINS", ""))(scope, receive, send)
+
+
 app = FastAPI(title="Simple Inbox", lifespan=lifespan)
 app.middleware("http")(ai_api.no_store_ai_responses)
+app.add_middleware(ConfiguredCORS)
 app.mount("/static", StaticFiles(directory=STATIC, check_dir=False), name="static")
 
 
@@ -198,6 +219,11 @@ def process_pdf_item(item_id, stored_filename, inbox=db):
 @app.get("/", include_in_schema=False)
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def web_manifest():
+    return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
 
 
 @app.get("/health")

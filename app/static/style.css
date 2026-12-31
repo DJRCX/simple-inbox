@@ -68,7 +68,10 @@ button, input { font: inherit; }
 :focus-visible { outline: 2px solid var(--ag-border-focus); outline-offset: 2px; }
 
 .wrap { width: min(72rem, calc(100% - 3rem)); margin-inline: auto; }
-.masthead { border-bottom: 1px solid var(--ag-border-default); }
+.masthead {
+  padding-top: env(safe-area-inset-top, 0px);
+  border-bottom: 1px solid var(--ag-border-default);
+}
 .chrome {
   display: flex;
   align-items: center;
@@ -395,7 +398,8 @@ input::placeholder { color: var(--ag-text-muted); }
 }
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.875rem; }
 .danger { color: var(--ag-status-error-fg); background: var(--ag-status-error-bg); }
-#connect-dialog {
+.share-notice { margin-top: 0.875rem; }
+#connect-dialog, #server-dialog {
   width: min(42rem, calc(100% - 2rem));
   max-height: calc(100% - 2rem);
   overflow-y: auto;
@@ -406,8 +410,8 @@ input::placeholder { color: var(--ag-text-muted); }
   color: var(--ag-text-primary);
   box-shadow: var(--ag-shadow-card);
 }
-#connect-dialog::backdrop { background: light-dark(#0a0a0c66, #070708b3); }
-#connect-dialog :focus-visible { outline-color: var(--ag-text-link); }
+#connect-dialog::backdrop, #server-dialog::backdrop { background: light-dark(#0a0a0c66, #070708b3); }
+#connect-dialog :focus-visible, #server-dialog :focus-visible { outline-color: var(--ag-text-link); }
 .connect-header, .connect-form-row, .token-row {
   display: flex;
   align-items: center;
@@ -428,12 +432,12 @@ input::placeholder { color: var(--ag-text-muted); }
   color: var(--ag-text-primary);
 }
 .connect-form-row input::placeholder { color: var(--ag-text-secondary); opacity: 1; }
-#connect-dialog .primary {
+#connect-dialog .primary, #server-dialog .primary {
   background: var(--ag-bg-cta-primary);
   border-color: var(--ag-bg-cta-primary);
   color: var(--ag-bg-shell);
 }
-#connect-dialog .primary:hover:not(:disabled) { opacity: 0.85; }
+#connect-dialog .primary:hover:not(:disabled), #server-dialog .primary:hover:not(:disabled) { opacity: 0.85; }
 #token-list-status:not(:empty), #connect-status:not(:empty) { margin-top: 0.625rem; }
 .token-list { list-style: none; margin: 0; padding: 0; }
 .token-row {

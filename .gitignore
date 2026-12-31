@@ -3,3 +3,8 @@ __pycache__/
 .pytest_cache/
 .env
 data/
+mobile/node_modules/
+mobile/www/
+mobile/android/app/build/
+mobile/android/.gradle/
+mobile/android/local.properties
