@@ -49,3 +49,15 @@ assert.equal((results.match(/### Extracted text/g) || []).length, 2);
 assert.equal(formatItemsMarkdown([], "", ""), "# Simple Inbox search results\n\nNo matching items.");
 assert.equal(formatItemMarkdown({ item_type: "video", summary: "   " }), "# Untitled item\n\n**Type:** Video");
 assert.match(formatItemMarkdown({ ...image, title: "[draft]\n# Finding" }), /^# \\\[draft\\\] \\# Finding/);
+
+const unclosed = formatItemsMarkdown([
+  { ...pdf, summary: "````js\nconst open = true;\n```", extracted_text: "An example:\n~~~text\nKeep this" },
+  { ...pdf, title: "Follow-up" },
+], "", "pdf");
+assert.ok(unclosed.includes("````js\nconst open = true;\n```\n````\n\n### Extracted text"));
+assert.ok(unclosed.includes("~~~text\nKeep this\n~~~\n\n### Uncertain notes"));
+assert.ok(unclosed.includes("\n\n## Follow-up\n"));
+const closed = formatItemMarkdown({ ...pdf, summary: "~~~text\nAlready closed\n~~~~" });
+assert.ok(closed.includes("~~~text\nAlready closed\n~~~~\n\n## Extracted text"));
+const indented = formatItemMarkdown({ ...pdf, summary: "- Example\n  ~~~text\n  Keep this" });
+assert.ok(indented.includes("  Keep this\n  ~~~\n\n## Extracted text"));
