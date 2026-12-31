@@ -49,9 +49,9 @@
   }
 
   function extractSharedUrl(text) {
-    for (const match of (text || "").matchAll(/https?:\/\/[^\s<>"']+/gi)) {
-      const ipv6 = match[0].match(/^(https?:\/\/\[[a-f\d:]+\])[.,;:!?)\]}]*$/i);
-      const url = ipv6 ? ipv6[1] : match[0].replace(/[.,;:!?)\]}]+$/, "");
+    for (const match of (text || "").matchAll(/https?:\/\/[^\s<>"]+/gi)) {
+      const ipv6 = match[0].match(/^(https?:\/\/\[[a-f\d:]+\])[.,;:!?)\]}']*$/i);
+      const url = ipv6 ? ipv6[1] : match[0].replace(/[.,;:!?)\]}']+$/, "");
       try {
         new URL(url);
         return url;

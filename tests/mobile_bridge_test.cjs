@@ -63,6 +63,12 @@ test("extracts the first HTTP(S) URL from a caption and removes wrapping punctua
   assert.equal(extractSharedUrl(""), "");
 });
 
+test("preserves apostrophes inside the URL while removing trailing quotes", () => {
+  const url = "https://example.org/it's-a-video?q=rock'n'roll";
+  assert.equal(extractSharedUrl("See '" + url + "'."), url);
+  assert.equal(extractSharedUrl("See 'http://[::1]'."), "http://[::1]");
+});
+
 test("saves shares immediately when ready and drains an auth queue in order", async () => {
   const saved = [];
   const messages = [];
