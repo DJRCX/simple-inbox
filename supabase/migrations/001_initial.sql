@@ -21,10 +21,13 @@ create table if not exists public.items (
     uncertain_notes text,
     search_vector tsvector generated always as (
         to_tsvector('pg_catalog.english'::regconfig,
-            coalesce(title, '') || ' ' || coalesce(summary, '') || ' ' ||
-            coalesce(caption, '') || ' ' || coalesce(transcript, '') || ' ' ||
-            coalesce(extracted_text, '') || ' ' || coalesce(screen_text, '') || ' ' ||
-            coalesce(original_filename, '') || ' ' || coalesce(url, '')
+            left(
+                coalesce(title, '') || ' ' || coalesce(original_filename, '') || ' ' ||
+                coalesce(url, '') || ' ' || coalesce(summary, '') || ' ' ||
+                coalesce(caption, '') || ' ' || coalesce(screen_text, '') || ' ' ||
+                coalesce(transcript, '') || ' ' || coalesce(extracted_text, ''),
+                200000
+            )
         )
     ) stored
 );
