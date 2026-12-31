@@ -58,7 +58,21 @@
           <h2 id="inbox-heading">Inbox</h2>
           <span id="count" class="count"></span>
         </div>
+        <div class="inbox-controls">
+          <div class="inbox-search" role="search" aria-label="Inbox">
+            <label class="sr-only" for="inbox-query">Search inbox</label>
+            <input id="inbox-query" type="search" placeholder="Search inbox" autocomplete="off">
+            <button id="clear-search" type="button" aria-label="Clear search" hidden>Clear</button>
+          </div>
+          <div class="type-filters" role="group" aria-label="Filter by item type">
+            <button type="button" data-item-type="" aria-pressed="true">All</button>
+            <button type="button" data-item-type="video" aria-pressed="false">Video</button>
+            <button type="button" data-item-type="image" aria-pressed="false">Image</button>
+            <button type="button" data-item-type="pdf" aria-pressed="false">PDF</button>
+          </div>
+        </div>
         <p id="inbox-message" class="placeholder" role="status">Loading your inbox…</p>
+        <button id="reset-filters" type="button" hidden>Clear filters</button>
         <ul id="items" class="items"></ul>
       </section>
       <section id="detail" class="panel canvas" aria-labelledby="detail-heading" tabindex="-1">

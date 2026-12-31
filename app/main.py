@@ -2,6 +2,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Response, UploadFile
@@ -133,8 +134,8 @@ def health():
 
 
 @app.get("/api/items")
-def list_items():
-    return db.list_items()
+def list_items(q: str | None = None, item_type: Literal["video", "image", "pdf"] | None = None):
+    return db.list_items(q=q, item_type=item_type)
 
 
 @app.post("/api/items", status_code=201)

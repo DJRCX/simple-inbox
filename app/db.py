@@ -13,6 +13,10 @@ UPLOAD_COLUMNS = {
     "screen_text": "TEXT",
     "uncertain_notes": "TEXT",
 }
+SEARCH_COLUMNS = (
+    "title", "summary", "caption", "transcript", "extracted_text", "screen_text",
+    "original_filename", "url",
+)
 
 
 @contextmanager
@@ -30,6 +34,7 @@ def connect():
 
 def initialize():
     with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         upload_columns = ", ".join(f"{name} {definition}" for name, definition in UPLOAD_COLUMNS.items())
         connection.execute(f"""
             CREATE TABLE IF NOT EXISTS items (
@@ -52,12 +57,39 @@ def initialize():
         for name, definition in UPLOAD_COLUMNS.items():
             if name not in columns:
                 connection.execute(f"ALTER TABLE items ADD COLUMN {name} {definition}")
+        create_search_index(connection)
         connection.execute("""
             UPDATE items SET status = 'failed',
                 error_reason = 'Processing was interrupted. Retry to try again.',
                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
             WHERE status = 'processing'
         """)
+
+
+def create_search_index(connection):
+    columns = ", ".join(SEARCH_COLUMNS)
+    new_values = ", ".join(f"new.{name}" for name in SEARCH_COLUMNS)
+    old_values = ", ".join(f"old.{name}" for name in SEARCH_COLUMNS)
+    connection.execute(f"""
+        CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+            {columns}, content='items', content_rowid='id',
+            tokenize='unicode61 remove_diacritics 2'
+        )
+    """)
+    insert = f"INSERT INTO items_fts(rowid, {columns}) VALUES (new.id, {new_values});"
+    delete = (
+        f"INSERT INTO items_fts(items_fts, rowid, {columns}) "
+        f"VALUES ('delete', old.id, {old_values});"
+    )
+    connection.execute(f"CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN {insert} END")
+    connection.execute(f"CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN {delete} END")
+    connection.execute(f"""
+        CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE OF id, {columns} ON items BEGIN
+            {delete}
+            {insert}
+        END
+    """)
+    connection.execute("INSERT INTO items_fts(items_fts) VALUES ('rebuild')")
 
 
 def create_item(url):
@@ -81,9 +113,37 @@ def create_uploaded_item(item_type, original_filename, file_path, title=None):
         ).fetchone())
 
 
-def list_items():
+def _build_fts_query(q):
+    if not q or not q.strip():
+        return None
+    terms = q.replace("\x00", " ").split()
+    return " ".join('"' + term.replace('"', '""') + '"' for term in terms)
+
+
+def list_items(q=None, item_type=None):
+    match = _build_fts_query(q)
+    if match == "":
+        return []
+    params = []
+    conditions = []
+    if match is None:
+        query = "SELECT items.* FROM items"
+        order = "items.id DESC"
+    else:
+        query = """
+            SELECT items.*, snippet(items_fts, -1, '', '', '…', 16) AS snippet
+            FROM items JOIN items_fts ON items_fts.rowid = items.id
+        """
+        conditions.append("items_fts MATCH ?")
+        params.append(match)
+        order = "bm25(items_fts), items.id DESC"
+    if item_type is not None:
+        conditions.append("items.item_type = ?")
+        params.append(item_type)
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
     with connect() as connection:
-        return [dict(row) for row in connection.execute("SELECT * FROM items ORDER BY id DESC")]
+        return [dict(row) for row in connection.execute(f"{query} ORDER BY {order}", params)]
 
 
 def get_item(item_id):
