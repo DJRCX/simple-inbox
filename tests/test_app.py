@@ -5,6 +5,7 @@ import socket
 import sqlite3
 import subprocess
 from pathlib import Path
+from unicodedata import normalize
 from unittest.mock import MagicMock
 
 import httpx
@@ -91,6 +92,7 @@ def test_search_indexes_each_field(client, item_type, field, text):
     ("github.com/DJRCX/other-inbox", False),
     ("app-static-file", False),
     ("---", False),
+    ("???", False),
     ('"???/*_', False),
 ])
 def test_search_treats_technical_queries_as_text(client, query, matches):
@@ -103,6 +105,25 @@ def test_search_treats_technical_queries_as_text(client, query, matches):
     response = client.get("/api/items", params={"q": query})
     assert response.status_code == 200
     assert [result["id"] for result in response.json()] == ([item["id"]] if matches else [])
+
+
+@pytest.mark.parametrize(("filename_form", "query_form"), [("NFC", "NFD"), ("NFD", "NFC")])
+def test_search_matches_vietnamese_filename_across_unicode_forms(client, filename_form, query_form):
+    name = "Tiếng Việt"
+    filename = normalize(filename_form, f"{name}.pdf")
+    item = db.create_uploaded_item("pdf", filename, "document.pdf", title="Language notes")
+    response = client.get("/api/items", params={"q": normalize(query_form, name)})
+    assert response.status_code == 200
+    assert [result["id"] for result in response.json()] == [item["id"]]
+    assert response.json()[0]["original_filename"] == filename
+
+
+def test_search_matches_indexed_symbol_in_filename(client):
+    item = db.create_uploaded_item("pdf", "🧪.pdf", "document.pdf", title="Lab notes")
+    db.create_uploaded_item("pdf", "other.pdf", "other.pdf", title="Unrelated notes")
+    response = client.get("/api/items", params={"q": "🧪"})
+    assert response.status_code == 200
+    assert [result["id"] for result in response.json()] == [item["id"]]
 
 
 def test_search_type_filters_combine_with_query_and_keep_default_order(client):

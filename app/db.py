@@ -72,7 +72,8 @@ def create_search_index(connection):
     old_values = ", ".join(f"old.{name}" for name in SEARCH_COLUMNS)
     connection.execute(f"""
         CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
-            {columns}, content='items', content_rowid='id'
+            {columns}, content='items', content_rowid='id',
+            tokenize='unicode61 remove_diacritics 2'
         )
     """)
     insert = f"INSERT INTO items_fts(rowid, {columns}) VALUES (new.id, {new_values});"
@@ -115,7 +116,7 @@ def create_uploaded_item(item_type, original_filename, file_path, title=None):
 def _build_fts_query(q):
     if not q or not q.strip():
         return None
-    terms = (term for term in q.replace("\x00", " ").split() if any(c.isalnum() for c in term))
+    terms = q.replace("\x00", " ").split()
     return " ".join('"' + term.replace('"', '""') + '"' for term in terms)
 
 
