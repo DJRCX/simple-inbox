@@ -46,6 +46,8 @@ const searchInput = document.querySelector("#inbox-query");
 const clearSearch = document.querySelector("#clear-search");
 const typeFilters = document.querySelectorAll(".type-filters button");
 const resetFilters = document.querySelector("#reset-filters");
+const copyResults = document.querySelector("#copy-results");
+const copyResultsStatus = document.querySelector("#copy-results-status");
 const detail = document.querySelector("#detail");
 const inboxView = document.querySelector("#inbox-view");
 const startupStatus = document.querySelector("#startup-status");
@@ -76,8 +78,9 @@ const clientTabs = Array.from(document.querySelectorAll("#client-tabs [role=tab]
 const clientConfig = document.querySelector("#client-config");
 const clientInstructions = document.querySelector("#client-instructions");
 const clientSnippet = document.querySelector("#client-snippet");
+const copyConfig = document.querySelector("#copy-config");
+const webAINote = document.querySelector("#web-ai-note");
 const labels = { processing: "Processing", ready: "Ready", failed: "Failed" };
-const types = { video: "Video", image: "Image", pdf: "PDF" };
 let items = [];
 let previousList;
 let previousDetail;
@@ -86,7 +89,7 @@ let refreshGeneration = 0;
 let searchTimer;
 let searchQuery = "";
 let activeType = "";
-let filteredResults = false;
+let filteredResults;
 let authConfig;
 let session;
 let sessionGeneration = 0;
@@ -248,12 +251,25 @@ async function tokenRequest(path = "", options) {
 }
 
 function renderClientConfig(tab = clientTabs.find((button) => button.tabIndex === 0)) {
+  if (tab.tabIndex !== 0) {
+    connectStatus.textContent = "";
+    updateAuthNotice(connectError);
+  }
   for (const button of clientTabs) {
     const selected = button === tab;
     button.setAttribute("aria-selected", selected);
     button.tabIndex = selected ? 0 : -1;
   }
   clientConfig.setAttribute("aria-labelledby", tab.id);
+  const isWebAI = tab.id === "client-web-ai";
+  copyConfig.textContent = isWebAI ? "Copy schema URL" : "Copy configuration";
+  webAINote.hidden = !isWebAI;
+  if (isWebAI) {
+    connectHelp.textContent = "ChatGPT Actions needs a publicly reachable HTTPS Simple Inbox instance.";
+    clientInstructions.textContent = "In your custom GPT’s Actions, import the schema from this URL. In Authentication, choose API Key → Bearer and paste a Simple Inbox API token from above.";
+    clientSnippet.textContent = `${window.location.origin}/api/ai/openapi.json`;
+    return;
+  }
   const url = `${window.location.origin}/mcp`;
   const token = issuedToken?.token || (authConfig.mode === "supabase" ? "YOUR_API_TOKEN" : null);
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
@@ -415,19 +431,49 @@ for (const tab of clientTabs) {
 }
 
 for (const [button, source, label] of [
-  ["#copy-token", tokenValue, "Token"], ["#copy-config", clientSnippet, "Configuration"],
+  [document.querySelector("#copy-token"), tokenValue, () => "Token"],
+  [copyConfig, clientSnippet, () => webAINote.hidden ? "Configuration" : "Schema URL"],
 ]) {
-  document.querySelector(button).addEventListener("click", async () => {
+  button.addEventListener("click", async () => {
     const generation = dialogGeneration;
+    const text = source.textContent;
+    const copyLabel = label();
+    const canReport = () => isCurrentDialog(generation) && text === source.textContent;
+    connectStatus.textContent = "";
     updateAuthNotice(connectError);
     try {
-      await navigator.clipboard.writeText(source.textContent);
-      if (isCurrentDialog(generation)) connectStatus.textContent = `${label} copied.`;
+      await navigator.clipboard.writeText(text);
+      if (canReport()) connectStatus.textContent = `${copyLabel} copied.`;
     } catch {
-      if (isCurrentDialog(generation)) updateAuthNotice(connectError, "Could not copy. Select and copy the text manually.");
+      if (canReport()) updateAuthNotice(connectError, "Could not copy. Select and copy the text manually.");
     }
   });
 }
+
+function bindMarkdownCopy(button, status, getMarkdown) {
+  const label = button.textContent;
+  let reset;
+  button.addEventListener("click", async () => {
+    clearTimeout(reset);
+    button.textContent = label;
+    status.textContent = "";
+    try {
+      await navigator.clipboard.writeText(getMarkdown());
+      button.textContent = "Copied";
+      status.textContent = "Markdown copied to the clipboard.";
+      reset = setTimeout(() => {
+        button.textContent = label;
+        status.textContent = "";
+      }, 2000);
+    } catch {
+      status.textContent = "Could not copy. Check your browser’s clipboard permissions and try again.";
+    }
+  });
+}
+
+bindMarkdownCopy(copyResults, copyResultsStatus, () => (
+  formatItemsMarkdown(items, filteredResults.query, filteredResults.itemType)
+));
 
 function selectedId() {
   return Number(location.hash.match(/^#item-(\d+)$/)?.[1]) || null;
@@ -442,6 +488,8 @@ function renderList() {
   inboxMessage.textContent = filteredResults ? "No matching items."
     : "No saved items yet. Save a video link or upload an image or PDF to get started.";
   resetFilters.hidden = !(filteredResults && items.length === 0);
+  copyResults.hidden = !(filteredResults && items.length > 0);
+  if (copyResults.hidden) copyResultsStatus.textContent = "";
   count.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
   list.replaceChildren(...items.map((item) => {
     const row = element("li");
@@ -451,7 +499,7 @@ function renderList() {
     if (item.id === id) title.setAttribute("aria-current", "true");
     top.append(title, badge(item.status));
     const source = element("div");
-    source.append(element("span", "item-type", types[item.item_type]), itemSource(item));
+    source.append(element("span", "item-type", itemTypeLabels[item.item_type]), itemSource(item));
     row.append(top, source);
     if (item.snippet) row.append(element("p", "search-snippet preview", item.snippet));
     if (item.error_reason) row.append(element("p", "notice preview", item.error_reason));
@@ -524,7 +572,7 @@ function renderDetail(item) {
   body.append(element("h3", "", item.title || item.original_filename || "Video link"));
   if (isPdf) {
     const source = element("div", "pdf-source");
-    source.append(element("span", "item-type", types.pdf), itemSource(item));
+    source.append(element("span", "item-type", itemTypeLabels.pdf), itemSource(item));
     const link = element("a", "", "Open PDF");
     link.target = "_blank";
     link.rel = "noopener";
@@ -551,6 +599,11 @@ function renderDetail(item) {
   error.setAttribute("role", "alert");
   error.hidden = true;
   const actions = element("div", "actions");
+  const copy = element("button", "", "Copy for AI");
+  const copyStatus = element("p", "hint copy-status");
+  copyStatus.setAttribute("role", "status");
+  bindMarkdownCopy(copy, copyStatus, () => formatItemMarkdown(item));
+  actions.append(copy);
   if (item.status === "failed") {
     const retry = element("button", "", "Retry");
     retry.addEventListener("click", () => performAction(retry, error, `/${id}/retry`, "POST"));
@@ -563,7 +616,7 @@ function renderDetail(item) {
     }
   });
   actions.append(remove);
-  body.append(actions, error);
+  body.append(actions, copyStatus, error);
   if (isImage || isPdf) {
     if (isImage) body.append(imagePreview(item));
     body.append(
@@ -619,7 +672,7 @@ async function refresh() {
     const result = await request(query ? `?${query}` : "");
     if (generation !== refreshGeneration) return;
     items = result;
-    filteredResults = Boolean(query);
+    filteredResults = query ? { query: params.get("q"), itemType: params.get("item_type") } : null;
     if (inboxMessage.dataset.error) previousList = undefined;
     delete inboxMessage.dataset.error;
     render();
@@ -634,6 +687,8 @@ async function refresh() {
     inboxMessage.dataset.error = "true";
     inboxMessage.hidden = false;
     resetFilters.hidden = true;
+    copyResults.hidden = true;
+    copyResultsStatus.textContent = "";
     pollTimer = setTimeout(refresh, 4000);
   }
 }
