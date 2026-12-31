@@ -19,6 +19,14 @@ test("normalizes API bases and preserves same-origin paths without configuration
   }
 });
 
+test("requires HTTPS for the native server URL while leaving web URLs unchanged", () => {
+  const native = { requireHttps: true };
+  assert.throws(() => normalizeApiBaseUrl(" HTTP://10.0.2.2:8000/ ", native), /Use an https:\/\/ server URL/);
+  assert.equal(normalizeApiBaseUrl(" HTTPS://inbox.example.com/ ", native), "https://inbox.example.com");
+  assert.equal(normalizeApiBaseUrl("", native), "");
+  assert.equal(normalizeApiBaseUrl("http://localhost:8000/"), "http://localhost:8000");
+});
+
 test("persists a normalized URL and identifies Capacitor native contexts", (t) => {
   const storage = new Map();
   const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -38,6 +46,9 @@ test("persists a normalized URL and identifies Capacitor native contexts", (t) =
   setApiBaseUrl("https://inbox.example.com/");
   assert.equal(storage.get("simple-inbox-api-base-url"), "https://inbox.example.com");
   assert.equal(apiUrl("/api/items"), "https://inbox.example.com/api/items");
+  setApiBaseUrl("http://localhost:8000");
+  assert.equal(getApiBaseUrl(), "http://localhost:8000");
+  assert.equal(getApiBaseUrl({ requireHttps: true }), "");
   setApiBaseUrl("");
   assert.equal(getApiBaseUrl(), "");
   assert.equal(isNativeCapacitor({}), false);

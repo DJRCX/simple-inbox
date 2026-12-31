@@ -92,7 +92,8 @@ const copyConfig = document.querySelector("#copy-config");
 const webAINote = document.querySelector("#web-ai-note");
 const labels = { processing: "Processing", ready: "Ready", failed: "Failed" };
 const nativeApp = isNativeCapacitor(window);
-let apiBase = getApiBaseUrl();
+const serverUrlOptions = { requireHttps: nativeApp };
+let apiBase = getApiBaseUrl(serverUrlOptions);
 let items = [];
 let previousList;
 let previousDetail;
@@ -976,7 +977,7 @@ serverForm.addEventListener("submit", async (event) => {
   updateAuthNotice(serverError);
   connect.disabled = true;
   try {
-    const base = normalizeApiBaseUrl(serverInput.value);
+    const base = normalizeApiBaseUrl(serverInput.value, serverUrlOptions);
     if (nativeApp && !base) throw new Error("Enter your Simple Inbox server URL.");
     let config;
     try {

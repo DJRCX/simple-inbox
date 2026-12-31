@@ -7,7 +7,7 @@
 
   const storageKey = "simple-inbox-api-base-url";
 
-  function normalizeApiBaseUrl(raw) {
+  function normalizeApiBaseUrl(raw, { requireHttps = false } = {}) {
     const value = raw.trim();
     if (!value) return "";
     const error = "Enter an HTTP or HTTPS server URL without credentials, query, or fragment.";
@@ -19,6 +19,9 @@
       throw new Error(error);
     }
     if (url.username || url.password) throw new Error(error);
+    if (requireHttps && url.protocol !== "https:") {
+      throw new Error("Use an https:// server URL in the Android app.");
+    }
     return url.href.replace(/\/+$/, "");
   }
 
@@ -26,9 +29,9 @@
     return Boolean(win?.Capacitor?.isNativePlatform?.());
   }
 
-  function getApiBaseUrl() {
+  function getApiBaseUrl(options) {
     try {
-      return normalizeApiBaseUrl(root.localStorage.getItem(storageKey) || "");
+      return normalizeApiBaseUrl(root.localStorage.getItem(storageKey) || "", options);
     } catch {
       return "";
     }
