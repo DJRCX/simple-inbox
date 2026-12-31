@@ -1,5 +1,7 @@
 "use strict";
 
+const { apiUrl, createShareIntake, getApiBaseUrl, isNativeCapacitor, normalizeApiBaseUrl, setApiBaseUrl } =
+  window.SimpleInboxMobile;
 const themeToggle = document.querySelector("#theme-toggle");
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 const themeKey = "simple-inbox-theme";
@@ -51,6 +53,13 @@ const copyResultsStatus = document.querySelector("#copy-results-status");
 const detail = document.querySelector("#detail");
 const inboxView = document.querySelector("#inbox-view");
 const startupStatus = document.querySelector("#startup-status");
+const serverButton = document.querySelector("#server-url");
+const serverDialog = document.querySelector("#server-dialog");
+const serverForm = document.querySelector("#server-form");
+const serverInput = document.querySelector("#server-input");
+const serverError = document.querySelector("#server-error");
+const shareStatus = document.querySelector("#share-status");
+const shareError = document.querySelector("#share-error");
 const authView = document.querySelector("#auth-view");
 const authForm = document.querySelector("#auth-form");
 const authHeading = document.querySelector("#auth-heading");
@@ -81,6 +90,8 @@ const clientSnippet = document.querySelector("#client-snippet");
 const copyConfig = document.querySelector("#copy-config");
 const webAINote = document.querySelector("#web-ai-note");
 const labels = { processing: "Processing", ready: "Ready", failed: "Failed" };
+const nativeApp = isNativeCapacitor(window);
+let apiBase = getApiBaseUrl();
 let items = [];
 let previousList;
 let previousDetail;
@@ -125,7 +136,7 @@ function itemSource(item) {
 }
 
 function sessionKey() {
-  return `simple-inbox-session:${authConfig.supabase_url}`;
+  return `simple-inbox-session:${authConfig.supabase_url}${apiBase ? `:${apiBase}` : ""}`;
 }
 
 function storeSession(value) {
@@ -150,11 +161,12 @@ function showInbox(user) {
   account.hidden = !user;
   accountEmail.textContent = user?.email || "";
   refresh();
+  shareIntake.flush();
 }
 
-function showSignIn(message) {
-  storeSession(null);
+function resetInbox() {
   ++sessionGeneration;
+  refreshSession = null;
   ++refreshGeneration;
   clearTimeout(searchTimer);
   clearTimeout(pollTimer);
@@ -169,10 +181,17 @@ function showSignIn(message) {
   form.reset();
   formError.hidden = true;
   saveButton.disabled = uploadButton.disabled = false;
+}
+
+function showSignIn(message) {
+  storeSession(null);
+  resetInbox();
   authView.hidden = false;
   authForm.reset();
+  authSubmit.disabled = authToggle.disabled = false;
   updateAuthNotice(authMessage);
   updateAuthNotice(authError, message);
+  shareIntake.flush();
 }
 
 async function supabaseAuth(path, { body, token } = {}) {
@@ -186,6 +205,7 @@ async function supabaseAuth(path, { body, token } = {}) {
 
 function refreshAccessToken(expired) {
   if (!refreshSession) {
+    const generation = sessionGeneration;
     refreshSession = (async () => {
       try {
         const response = await supabaseAuth("token?grant_type=refresh_token", {
@@ -193,18 +213,20 @@ function refreshAccessToken(expired) {
         });
         if (!response.ok) return;
         const renewed = await response.json();
-        if (session === expired && renewed.access_token && renewed.refresh_token) storeSession(renewed);
+        if (generation === sessionGeneration && session === expired &&
+            renewed.access_token && renewed.refresh_token) storeSession(renewed);
       } catch {
         // Reauthenticate when the session could not be refreshed.
       } finally {
-        refreshSession = null;
+        if (generation === sessionGeneration) refreshSession = null;
       }
     })();
   }
   return refreshSession;
 }
 
-async function authenticatedFetch(url, options) {
+async function authenticatedFetch(path, options) {
+  const url = apiUrl(path, apiBase);
   if (authConfig.mode === "local") return fetch(url, options);
   const generation = sessionGeneration;
   const original = session;
@@ -269,10 +291,11 @@ function renderClientConfig(tab = clientTabs.find((button) => button.tabIndex ==
       ? "Local SQLite mode allows unauthenticated access. Configure Supabase mode before exposing Simple Inbox publicly over HTTPS."
       : "ChatGPT Actions needs a publicly reachable HTTPS Simple Inbox instance.";
     clientInstructions.textContent = "In your custom GPT’s Actions, import the schema from this URL. In Authentication, choose API Key → Bearer and paste a Simple Inbox API token from above.";
-    clientSnippet.textContent = `${window.location.origin}/api/ai/openapi.json`;
+    clientSnippet.textContent = apiUrl("/api/ai/openapi.json", apiBase || window.location.origin);
     return;
   }
-  const url = `${window.location.origin}/mcp`;
+  const url = apiUrl("/mcp", apiBase || window.location.origin);
+  const shellUrl = '"' + url.replace(/["\\`$]/g, "\\$&") + '"';
   const token = issuedToken?.token || (authConfig.mode === "supabase" ? "YOUR_API_TOKEN" : null);
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
   const headerFlag = headers ? ` --header "Authorization: ${headers.Authorization}"` : "";
@@ -288,12 +311,12 @@ function renderClientConfig(tab = clientTabs.find((button) => button.tabIndex ==
   };
   const clients = {
     "client-claude": ["Run this command in your terminal.",
-      `claude mcp add --transport http simple-inbox "${url}"${headerFlag}`],
+      `claude mcp add --transport http simple-inbox ${shellUrl}${headerFlag}`],
     "client-vscode": ["Add this entry to .vscode/mcp.json.", json(vscode)],
     "client-antigravity": ["Add this entry in Manage MCP Servers → View raw config.",
       json({ mcpServers: { "simple-inbox": { serverUrl: url, headers } } })],
     "client-grok": ["Run this command in your terminal.",
-      `grok mcp add --transport http simple-inbox "${url}"${headerFlag}`],
+      `grok mcp add --transport http simple-inbox ${shellUrl}${headerFlag}`],
   };
   connectHelp.textContent = tab.id === "client-vscode" && token
     ? "Enter your API token when VS Code prompts you. It is not included in the configuration."
@@ -533,7 +556,7 @@ function clearDetailObjectURL() {
 async function setFileURL(node, attribute, item, notice) {
   const path = `/api/items/${item.id}/file`;
   if (authConfig.mode === "local") {
-    node[attribute] = path;
+    node[attribute] = apiUrl(path, apiBase);
     return;
   }
   node.hidden = true;
@@ -807,16 +830,18 @@ authToggle.addEventListener("click", () => {
 
 authForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const generation = sessionGeneration;
   authSubmit.disabled = authToggle.disabled = true;
   updateAuthNotice(authError);
   updateAuthNotice(authMessage);
   const email = authForm.elements.email.value.trim();
   const password = authPassword.value;
   try {
-    const path = signingUp ? `signup?redirect_to=${encodeURIComponent(location.origin)}`
+    const path = signingUp ? `signup?redirect_to=${encodeURIComponent(apiBase || location.origin)}`
       : "token?grant_type=password";
     const response = await supabaseAuth(path, { body: { email, password } });
     const result = await response.json();
+    if (generation !== sessionGeneration) return;
     if (!response.ok) {
       updateAuthNotice(authError, result.msg || result.error_description || "Authentication failed. Try again.");
     } else if (result.access_token && result.refresh_token) {
@@ -828,10 +853,14 @@ authForm.addEventListener("submit", async (event) => {
       updateAuthNotice(authError, "Authentication failed. Try again.");
     }
   } catch {
-    updateAuthNotice(authError, "Could not reach the sign-in service. Try again.");
+    if (generation === sessionGeneration) {
+      updateAuthNotice(authError, "Could not reach the sign-in service. Try again.");
+    }
   } finally {
-    authPassword.value = "";
-    authSubmit.disabled = authToggle.disabled = false;
+    if (generation === sessionGeneration) {
+      authPassword.value = "";
+      authSubmit.disabled = authToggle.disabled = false;
+    }
   }
 });
 
@@ -849,21 +878,30 @@ window.addEventListener("pagehide", (event) => {
 });
 
 async function loadAccount() {
+  const generation = sessionGeneration;
   const response = await authenticatedFetch("/api/me");
   if (!response.ok) throw new Error("Could not check your account.");
   const { user } = await response.json();
-  showInbox(user);
+  if (generation === sessionGeneration) showInbox(user);
 }
 
-async function initialize() {
-  try {
-    const response = await fetch("/api/auth/config", { cache: "no-store" });
-    if (!response.ok) throw new Error("Could not load configuration.");
-    authConfig = await response.json();
-  } catch {
-    startupStatus.textContent = "Could not load Simple Inbox. Reload the page to try again.";
-    return;
+async function loadServerConfig(base) {
+  const response = await fetch(apiUrl("/api/auth/config", base), { cache: "no-store" });
+  if (!response.ok) throw new Error("Could not load configuration.");
+  const config = await response.json();
+  if (config.mode !== "local" &&
+      (config.mode !== "supabase" || !config.supabase_url || !config.supabase_anon_key)) {
+    throw new Error("Invalid server configuration.");
   }
+  return config;
+}
+
+async function connectServer(config) {
+  resetInbox();
+  authView.hidden = true;
+  authConfig = config;
+  const generation = sessionGeneration;
+  session = null;
   startupStatus.hidden = true;
   if (authConfig.mode === "local") {
     showInbox();
@@ -878,10 +916,94 @@ async function initialize() {
     try {
       await loadAccount();
     } catch {
-      if (session) showSignIn("Could not check your account. Sign in again to continue.");
+      if (generation === sessionGeneration && session) {
+        showSignIn("Could not check your account. Sign in again to continue.");
+      }
     }
   } else {
     showSignIn();
+  }
+}
+
+const shareIntake = createShareIntake({
+  waitingReason: () => !authConfig
+    ? "Shared item waiting. Connect to your server to save it."
+    : inboxView.hidden ? "Shared item waiting. Sign in to save it." : "",
+  saveLink: async (url) => {
+    await request("", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    refresh();
+  },
+  saveFile: async (file) => {
+    const body = new FormData();
+    body.append("file", file);
+    await request("/upload", { method: "POST", body });
+    refresh();
+  },
+  report: (message, isError) => {
+    updateAuthNotice(shareStatus, isError ? "" : message);
+    updateAuthNotice(shareError, isError ? message : "");
+  },
+});
+
+if (nativeApp) {
+  window.SimpleInboxShare = { receive: shareIntake.receive };
+  const pending = window.__SIMPLE_INBOX_PENDING_SHARE__;
+  delete window.__SIMPLE_INBOX_PENDING_SHARE__;
+  if (pending) for (const payload of [].concat(pending)) shareIntake.receive(payload);
+}
+
+serverButton.hidden = !nativeApp && !apiBase;
+serverButton.addEventListener("click", () => {
+  serverInput.value = apiBase;
+  updateAuthNotice(serverError);
+  serverDialog.showModal();
+});
+
+serverForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const connect = serverForm.querySelector("button[type=submit]");
+  if (connect.disabled) return;
+  updateAuthNotice(serverError);
+  connect.disabled = true;
+  try {
+    const base = normalizeApiBaseUrl(serverInput.value);
+    if (nativeApp && !base) throw new Error("Enter your Simple Inbox server URL.");
+    let config;
+    try {
+      config = await loadServerConfig(base);
+    } catch {
+      throw new Error("Could not connect. Check the Server URL and the server’s CORS settings.");
+    }
+    apiBase = setApiBaseUrl(base);
+    serverDialog.close();
+    serverButton.hidden = !nativeApp && !apiBase;
+    history.replaceState(null, "", location.pathname + location.search);
+    await connectServer(config);
+  } catch (error) {
+    updateAuthNotice(serverError, error.message);
+  } finally {
+    connect.disabled = false;
+  }
+});
+
+async function initialize() {
+  if (nativeApp && !apiBase) {
+    startupStatus.textContent = "Set your Server URL to connect to Simple Inbox.";
+    return;
+  }
+  const generation = sessionGeneration;
+  try {
+    const config = await loadServerConfig(apiBase);
+    if (generation === sessionGeneration) await connectServer(config);
+  } catch {
+    if (generation !== sessionGeneration) return;
+    startupStatus.textContent = nativeApp || apiBase
+      ? "Could not connect to Simple Inbox. Check your Server URL and try again."
+      : "Could not load Simple Inbox. Reload the page to try again.";
   }
 }
 

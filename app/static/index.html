@@ -4,12 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Simple Inbox</title>
-  <link rel="icon" href="data:,">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/ai-markdown.js" defer></script>
+  <script src="/static/mobile-bridge.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -24,6 +28,7 @@
         Simple Inbox
       </span>
       <div class="chrome-controls">
+        <button id="server-url" type="button" aria-haspopup="dialog" hidden>Server URL</button>
         <button id="connect-ai" type="button" aria-haspopup="dialog" hidden>Connect AI</button>
         <div id="account" class="account" hidden>
           <span id="account-email"></span>
@@ -40,6 +45,8 @@
   </header>
   <main class="wrap">
     <p id="startup-status" class="placeholder" role="status">Loading Simple Inbox…</p>
+    <p id="share-status" class="share-notice" role="status" hidden></p>
+    <p id="share-error" class="share-notice notice" role="alert" hidden></p>
     <section id="auth-view" class="panel auth-view" aria-labelledby="auth-heading" hidden>
       <h1 id="auth-heading">Sign in</h1>
       <p class="hint">Use your account to access your saved items.</p>
@@ -111,6 +118,20 @@
     </div>
     </div>
   </main>
+  <dialog id="server-dialog" aria-labelledby="server-heading">
+    <header class="connect-header">
+      <h2 id="server-heading">Server URL</h2>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </header>
+    <form id="server-form" class="connect-section">
+      <label for="server-input">Simple Inbox backend</label>
+      <div class="connect-form-row">
+        <input id="server-input" name="url" type="url" placeholder="https://inbox.example.com" autofocus>
+        <button class="primary" type="submit">Connect</button>
+      </div>
+      <p id="server-error" class="notice" role="alert" hidden></p>
+    </form>
+  </dialog>
   <dialog id="connect-dialog" aria-labelledby="connect-heading">
     <header class="connect-header">
       <h2 id="connect-heading">Connect AI</h2>
