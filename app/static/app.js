@@ -259,17 +259,27 @@ function renderClientConfig(tab = clientTabs.find((button) => button.tabIndex ==
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
   const headerFlag = headers ? ` --header "Authorization: ${headers.Authorization}"` : "";
   const json = (value) => JSON.stringify(value, null, 2);
+  const vscode = {
+    servers: { "simple-inbox": {
+      type: "http", url,
+      headers: token ? { Authorization: "Bearer ${input:simple-inbox-token}" } : undefined,
+    } },
+    inputs: token ? [{
+      type: "promptString", id: "simple-inbox-token", description: "Simple Inbox API token", password: true,
+    }] : undefined,
+  };
   const clients = {
     "client-claude": ["Run this command in your terminal.",
       `claude mcp add --transport http simple-inbox "${url}"${headerFlag}`],
-    "client-vscode": ["Add this entry to .vscode/mcp.json.",
-      json({ servers: { "simple-inbox": { type: "http", url, headers } } })],
+    "client-vscode": ["Add this entry to .vscode/mcp.json.", json(vscode)],
     "client-antigravity": ["Add this entry in Manage MCP Servers → View raw config.",
       json({ mcpServers: { "simple-inbox": { serverUrl: url, headers } } })],
     "client-grok": ["Run this command in your terminal.",
       `grok mcp add --transport http simple-inbox "${url}"${headerFlag}`],
   };
-  connectHelp.textContent = issuedToken
+  connectHelp.textContent = tab.id === "client-vscode" && token
+    ? "Enter your API token when VS Code prompts you. It is not included in the configuration."
+    : issuedToken
     ? "This configuration contains your new token. Keep it private."
     : token ? "Create a token above or replace YOUR_API_TOKEN with an existing token."
       : "A token is optional when running Simple Inbox locally.";
