@@ -797,6 +797,18 @@ def test_sample_video_frames_builds_one_bounded_contact_sheet(monkeypatch, overs
     assert not Path(session.prepare_filename.return_value).parent.exists()
 
 
+@pytest.mark.parametrize("live_info", [
+    {"is_live": True}, {"live_status": "is_live"}, {"live_status": "is_upcoming"},
+])
+def test_live_video_skips_frame_sampling(monkeypatch, live_info):
+    monkeypatch.setattr(extractor.shutil, "which", lambda _: "/usr/bin/ffmpeg")
+    sample = MagicMock()
+    monkeypatch.setattr(extractor, "sample_video_frames", sample)
+
+    assert extractor.read_video_screen_text(URL, {"vcodec": "h264", **live_info}, "test-key") == (None, None)
+    sample.assert_not_called()
+
+
 @pytest.mark.parametrize("overrides", [False, True])
 def test_extract_video_calls_vision_once_then_summarizes_all_sources(metadata, monkeypatch, overrides):
     metadata.update(formats=[{"vcodec": "none"}, {"vcodec": "avc1"}], duration=18,

@@ -362,7 +362,7 @@ def sample_video_frames(url, ffmpeg, duration):
 
 
 def read_video_screen_text(url, info, key):
-    if not key:
+    if not key or info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming"}:
         return None, None
     ffmpeg = shutil.which("ffmpeg")
     streams = info.get("formats") or [info]
