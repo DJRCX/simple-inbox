@@ -1,9 +1,9 @@
 # Simple Inbox
 
-Save a public video link and reopen it to see the original source, extracted
-description and transcript. This is Outcome 1 of the
-[project charter](Simple-Inbox-Project-Charter.md); it does not include uploads,
-on-screen text extraction, or an MCP server.
+Save a public video link or upload a screenshot and reopen it to see the
+original source and extracted text. PDF uploads, video frame text extraction,
+and the MCP server are not yet included in this
+[project charter](Simple-Inbox-Project-Charter.md) release.
 
 ## Run locally
 
@@ -23,6 +23,12 @@ with captions and choose **Save link**, then click the saved item's title to
 open it. Processing happens in the background. If the video cannot be read,
 the item stays in the inbox with an explanation and a **Retry** option.
 
+Choose **Upload image** to save a PNG, JPG, or WebP up to 10 MB. The image is
+stored locally and sent to Groq for a short description and text extraction.
+Set `GROQ_API_KEY` before starting the app to enable extraction. Failed
+extractions remain in the inbox and can be retried or deleted. Deleting an
+image item also removes the local file.
+
 The local server has no authentication and uses a single worker. Keep it bound
 to localhost and submit only trusted public links; do not expose it directly
 to the internet. The initial video host and every subtitle redirect destination
@@ -32,8 +38,10 @@ audio redirects, so this is not a sandbox for untrusted URLs.
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_PATH` | `data/simple_inbox.db` | SQLite file for the inbox |
-| `GROQ_API_KEY` | Unset | [Groq API key](https://console.groq.com/keys) for optional transcription when no usable subtitle text is available |
+| `UPLOAD_DIR` | `data/uploads` | Local directory for original uploaded images |
+| `GROQ_API_KEY` | Unset | [Groq API key](https://console.groq.com/keys) for image extraction and optional video transcription |
 | `GROQ_WHISPER_MODEL` | `whisper-large-v3-turbo` | Model sent to Groq's audio transcription endpoint |
+| `GROQ_VISION_MODEL` | `qwen/qwen3.8-27b` | Model sent to Groq's image extraction endpoint |
 
 The fallback downloads a supported audio file (or an MP4 if no audio-only track
 is available) and sends it to Groq, subject to the 25 MB free-plan upload limit.

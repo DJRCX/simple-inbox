@@ -1,16 +1,21 @@
+import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import uuid4
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Response
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import db
 from .extractor import ExtractionError, extract_video, validate_url
+from .vision import IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, detect_image_mime, extract_image_with_groq
 
 
 STATIC = Path(__file__).with_name("static")
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -46,6 +51,49 @@ def process_item(item_id, url):
         )
 
 
+def upload_directory():
+    return Path(os.environ.get("UPLOAD_DIR", "data/uploads")).resolve()
+
+
+def stored_file_path(filename):
+    if not filename:
+        return None
+    directory = upload_directory()
+    path = (directory / filename).resolve()
+    return path if directory in path.parents else None
+
+
+def process_image_item(item_id, stored_filename):
+    item = db.get_item(item_id)
+    if item is None:
+        return
+    try:
+        path = stored_file_path(stored_filename)
+        if path is None:
+            raise FileNotFoundError
+        image = path.read_bytes()
+        mime_type = detect_image_mime(image)
+        if not mime_type or mime_type != IMAGE_MIME_TYPES.get(path.suffix):
+            raise ExtractionError(
+                "The file does not match its image extension. Upload a valid PNG, JPG, or WebP image."
+            )
+        extracted = extract_image_with_groq(image, mime_type)
+    except FileNotFoundError:
+        reason = "The original image file is missing. Upload it again."
+    except ExtractionError as exc:
+        reason = str(exc)
+    except Exception:
+        reason = "An unexpected error occurred while processing the image. Try again."
+    else:
+        db.finish_item(
+            item_id, status="ready", title=extracted.title or item["original_filename"],
+            caption=None, summary=extracted.summary, extracted_text=extracted.extracted_text,
+            uncertain_notes=extracted.uncertain_notes,
+        )
+        return
+    db.finish_item(item_id, status="failed", title=None, caption=None, error_reason=reason)
+
+
 @app.get("/", include_in_schema=False)
 def index():
     return FileResponse(STATIC / "index.html")
@@ -72,6 +120,30 @@ def add_item(link: Link, background_tasks: BackgroundTasks):
     return item
 
 
+@app.post("/api/items/upload", status_code=201)
+def upload_image(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+    filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    extension = Path(filename).suffix.lower()
+    if extension not in IMAGE_MIME_TYPES:
+        raise HTTPException(status_code=422, detail="Upload a PNG, JPG, or WebP image.")
+    image = file.file.read(MAX_IMAGE_BYTES + 1)
+    if not image:
+        raise HTTPException(status_code=422, detail="The image file is empty.")
+    if len(image) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=422, detail="The image must be 10 MB or smaller.")
+    directory = upload_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{uuid4().hex}{extension}"
+    try:
+        path.write_bytes(image)
+        item = db.create_uploaded_item("image", filename, path.name)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    background_tasks.add_task(process_image_item, item["id"], path.name)
+    return item
+
+
 @app.get("/api/items/{item_id}")
 def get_item(item_id: int):
     item = db.get_item(item_id)
@@ -80,18 +152,47 @@ def get_item(item_id: int):
     return item
 
 
+@app.get("/api/items/{item_id}/file")
+def get_image_file(item_id: int):
+    item = get_item(item_id)
+    path = stored_file_path(item["file_path"]) if item["item_type"] == "image" else None
+    if path is not None and path.is_file():
+        try:
+            with path.open("rb") as image:
+                mime_type = detect_image_mime(image.read(12))
+        except FileNotFoundError:
+            pass
+        else:
+            if mime_type and mime_type == IMAGE_MIME_TYPES.get(path.suffix):
+                return FileResponse(path, media_type=mime_type, headers={"X-Content-Type-Options": "nosniff"})
+    raise HTTPException(status_code=404, detail="Image file not found.")
+
+
 @app.post("/api/items/{item_id}/retry")
 def retry_item(item_id: int, background_tasks: BackgroundTasks):
+    item = get_item(item_id)
+    if item["item_type"] not in ("video", "image"):
+        raise HTTPException(status_code=409, detail="This item type cannot be retried.")
     if not db.retry_item(item_id):
         get_item(item_id)
         raise HTTPException(status_code=409, detail="Only failed items can be retried.")
     item = get_item(item_id)
-    background_tasks.add_task(process_item, item_id, item["url"])
+    if item["item_type"] == "image":
+        background_tasks.add_task(process_image_item, item_id, item["file_path"])
+    else:
+        background_tasks.add_task(process_item, item_id, item["url"])
     return item
 
 
 @app.delete("/api/items/{item_id}", status_code=204)
 def delete_item(item_id: int):
+    item = get_item(item_id)
+    path = stored_file_path(item["file_path"])
     if not db.delete_item(item_id):
         raise HTTPException(status_code=404, detail="Item not found.")
+    if path is not None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Could not remove stored file for item %s.", item_id)
     return Response(status_code=204)

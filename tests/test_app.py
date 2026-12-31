@@ -1,4 +1,7 @@
+import base64
+import json
 import socket
+import sqlite3
 from unittest.mock import MagicMock
 
 import httpx
@@ -6,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from yt_dlp.utils import DownloadError
 
-from app import db, extractor, main
+from app import db, extractor, main, vision
 from app.extractor import Extraction, ExtractionError
 
 
@@ -30,6 +33,7 @@ to the inbox.
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "inbox.sqlite"))
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
     with TestClient(main.app) as client:
         yield client
 
@@ -153,6 +157,245 @@ def test_unexpected_failure_does_not_publish_exception_details(client, monkeypat
     assert item["status"] == "failed"
     assert "unexpected error" in item["error_reason"]
     assert "Internal details" not in item["error_reason"]
+
+
+PNG = b"\x89PNG\r\n\x1a\n"
+JPEG = b"\xff\xd8\xff"
+WEBP = b"RIFF\x04\x00\x00\x00WEBP"
+
+
+def test_legacy_database_migrates_without_changing_video_data(tmp_path, monkeypatch):
+    database_path = tmp_path / "legacy.sqlite"
+    monkeypatch.setenv("DATABASE_PATH", str(database_path))
+    with db.connect() as connection:
+        connection.executescript("""
+            CREATE TABLE items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL,
+                status TEXT NOT NULL,
+                title TEXT,
+                caption TEXT,
+                transcript TEXT,
+                transcript_source TEXT,
+                error_reason TEXT,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            );
+            INSERT INTO items (url, status, title, caption, transcript, transcript_source)
+            VALUES ('https://example.org/video', 'ready', 'Legacy', 'Description', 'Transcript', 'whisper');
+        """)
+    legacy = db.get_item(1)
+    db.initialize()
+    db.initialize()
+    assert db.get_item(1) == {
+        **legacy, "item_type": "video", "original_filename": None, "file_path": None,
+        "summary": None, "extracted_text": None, "screen_text": None, "uncertain_notes": None,
+    }
+    assert db.create_item(URL)["item_type"] == "video"
+    pdf = db.create_uploaded_item("pdf", "source.pdf", "stored.pdf")
+    db.finish_item(pdf["id"], status="ready", title="Document", caption=None, screen_text="On screen")
+    assert db.get_item(pdf["id"])["screen_text"] == "On screen"
+    with pytest.raises(sqlite3.IntegrityError):
+        db.create_uploaded_item("unknown", "example", "example")
+
+
+@pytest.mark.parametrize(("filename", "image", "mime_type"), [
+    ("screenshot.PNG", PNG, "image/png"),
+    ("screenshot.jpg", JPEG, "image/jpeg"),
+    ("screenshot.jpeg", JPEG, "image/jpeg"),
+    ("screenshot.webp", WEBP, "image/webp"),
+])
+def test_upload_extract_and_serve_image(client, monkeypatch, tmp_path, filename, image, mime_type):
+    extracted_text = "  git clone https://github.com/DJRCX/simple-inbox\n  cd simple-inbox\n"
+    expected = {
+        "title": "Project setup", "summary": "Terminal with repository setup commands.",
+        "extracted_text": extracted_text, "uncertain_notes": "Last line is cut off.",
+    }
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.delenv("GROQ_VISION_MODEL", raising=False)
+
+    def post(url, *, headers, json, timeout):
+        assert url == vision.GROQ_VISION_URL
+        assert headers["Authorization"] == "Bearer test-key"
+        assert timeout == 60
+        assert json["model"] == "qwen/qwen3.8-27b"
+        assert json["max_completion_tokens"] == 600
+        content = json["messages"][0]["content"]
+        assert "only one uploaded image" in content[0]["text"]
+        assert "repository names, commands, URLs" in content[0]["text"]
+        assert content[1]["image_url"]["url"] == f"data:{mime_type};base64,{base64.b64encode(image).decode()}"
+        return groq_response(expected)
+
+    monkeypatch.setattr(vision.httpx, "post", post)
+    response = client.post("/api/items/upload", files={"file": (filename, image, "application/octet-stream")})
+    assert response.status_code == 201
+    item = response.json()
+    assert (item["item_type"], item["status"], item["original_filename"]) == ("image", "processing", filename)
+    assert item["url"] == ""
+    assert item["file_path"] != filename
+    assert (tmp_path / "uploads" / item["file_path"]).read_bytes() == image
+    path = f'/api/items/{item["id"]}'
+    saved, = client.get("/api/items").json()
+    assert client.get(path).json() == saved == {**item, **expected, "status": "ready", "updated_at": saved["updated_at"]}
+    file_response = client.get(f"{path}/file")
+    assert file_response.status_code == 200
+    assert file_response.headers["content-type"] == mime_type
+    assert file_response.content == image
+
+
+def test_image_without_key_stays_visible_and_can_be_retried_and_deleted(client, monkeypatch, tmp_path):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    response = client.post("/api/items/upload", files={"file": ("setup.png", PNG)})
+    assert response.status_code == 201
+    item, = client.get("/api/items").json()
+    assert item["status"] == "failed"
+    assert item["error_reason"] == "GROQ_API_KEY is not configured. Set GROQ_API_KEY to extract text from images."
+    disk_path = tmp_path / "uploads" / item["file_path"]
+    path = f'/api/items/{item["id"]}'
+    assert disk_path.is_file()
+    assert client.get(f"{path}/file").status_code == 200
+
+    monkeypatch.setattr(main, "extract_image_with_groq", lambda *_: vision.VisionExtraction(summary="Setup."))
+    retry = client.post(f"{path}/retry")
+    assert retry.status_code == 200 and retry.json()["status"] == "processing"
+    saved = client.get(path).json()
+    assert (saved["status"], saved["title"], saved["summary"]) == ("ready", "setup.png", "Setup.")
+    assert saved["error_reason"] is None
+    assert client.delete(path).status_code == 204
+    assert not disk_path.exists()
+    assert client.get(f"{path}/file").status_code == 404
+    assert client.get("/api/items").json() == []
+
+
+def test_image_file_is_preserved_if_database_rejects_delete(client, monkeypatch, tmp_path):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    response = client.post("/api/items/upload", files={"file": ("setup.png", PNG)})
+    assert response.status_code == 201
+    item = response.json()
+    with db.connect() as connection:
+        connection.execute("""
+            CREATE TRIGGER prevent_item_delete BEFORE DELETE ON items
+            BEGIN SELECT RAISE(ABORT, 'Item delete rejected'); END;
+        """)
+
+    path = f'/api/items/{item["id"]}'
+    with pytest.raises(sqlite3.IntegrityError, match="Item delete rejected"):
+        client.delete(path)
+    assert client.get(path).status_code == 200
+    assert (tmp_path / "uploads" / item["file_path"]).read_bytes() == PNG
+
+
+def test_image_delete_still_succeeds_if_file_cleanup_fails(client, monkeypatch, caplog):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    response = client.post("/api/items/upload", files={"file": ("setup.png", PNG)})
+    assert response.status_code == 201
+    item = response.json()
+
+    def fail_cleanup(self, *, missing_ok):
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(main.Path, "unlink", fail_cleanup)
+        path = f'/api/items/{item["id"]}'
+        assert client.delete(path).status_code == 204
+    assert client.get(path).status_code == 404
+    assert f'Could not remove stored file for item {item["id"]}.' in caplog.text
+
+
+@pytest.mark.parametrize(("filename", "image", "reason"), [
+    ("example.gif", PNG, "PNG, JPG, or WebP"),
+    ("empty.png", b"", "empty"),
+    ("oversized.png", b"0" * (vision.MAX_IMAGE_BYTES + 1), "10 MB"),
+])
+def test_image_upload_rejects_invalid_input(client, tmp_path, filename, image, reason):
+    response = client.post("/api/items/upload", files={"file": (filename, image)})
+    assert response.status_code == 422
+    assert reason in response.json()["detail"]
+    assert client.get("/api/items").json() == []
+    assert not (tmp_path / "uploads").exists()
+
+
+@pytest.mark.parametrize("image", [b"not a valid image", JPEG])
+def test_bad_image_content_stays_visible_and_is_not_served(client, image):
+    response = client.post("/api/items/upload", files={"file": ("invalid.png", image)})
+    assert response.status_code == 201
+    item, = client.get("/api/items").json()
+    assert item["status"] == "failed"
+    assert "does not match its image extension" in item["error_reason"]
+    path = f'/api/items/{item["id"]}'
+    assert client.get(f"{path}/file").status_code == 404
+    assert client.post(f"{path}/retry").status_code == 200
+    assert client.get(path).json()["status"] == "failed"
+    assert client.delete(path).status_code == 204
+
+
+def test_image_file_endpoint_rejects_video_missing_file_and_paths_outside_storage(client, tmp_path):
+    outside = tmp_path / "other.png"
+    outside.write_bytes(PNG)
+    video = db.create_item(URL)
+    missing = db.create_uploaded_item("image", "missing.png", "missing.png")
+    unsafe = db.create_uploaded_item("image", "other.png", "../other.png")
+    for item in (video, missing, unsafe):
+        path = f'/api/items/{item["id"]}'
+        assert client.get(f"{path}/file").status_code == 404
+        assert client.delete(path).status_code == 204
+    assert outside.read_bytes() == PNG
+
+
+def groq_response(result, *, fenced=False):
+    content = json.dumps(result)
+    if fenced:
+        content = "```json\n" + content + "\n```"
+    return httpx.Response(
+        200, request=httpx.Request("POST", vision.GROQ_VISION_URL),
+        json={"choices": [{"message": {"content": content}}]},
+    )
+
+
+@pytest.mark.parametrize("model", [None, "explicit-model"])
+def test_vision_extracts_fenced_json_with_empty_optional_text(monkeypatch, model):
+    monkeypatch.setenv("GROQ_VISION_MODEL", "configured-model")
+
+    def post(url, *, headers, json, timeout):
+        assert headers["Authorization"] == "Bearer explicit-key"
+        assert json["model"] == (model or "configured-model")
+        return groq_response({
+            "title": "Photo", "summary": "A tree.", "extracted_text": None, "uncertain_notes": "  ",
+        }, fenced=True)
+
+    monkeypatch.setattr(vision.httpx, "post", post)
+    assert vision.extract_image_with_groq(PNG, "image/png", api_key="explicit-key", model=model) == (
+        vision.VisionExtraction("Photo", "A tree.")
+    )
+
+
+@pytest.mark.parametrize("result", [[], {}, {
+    "title": "Photo", "summary": "A tree.", "extracted_text": ["not a string"], "uncertain_notes": None,
+}])
+def test_vision_rejects_unreadable_response(monkeypatch, result):
+    monkeypatch.setattr(vision.httpx, "post", lambda *args, **kwargs: groq_response(result))
+    with pytest.raises(ExtractionError, match="unreadable image extraction"):
+        vision.extract_image_with_groq(PNG, "image/png", api_key="test-key")
+
+
+@pytest.mark.parametrize(("status", "error"), [(401, "could not extract"), (413, "too large for Groq")])
+def test_vision_http_error_has_safe_message(monkeypatch, status, error):
+    response = httpx.Response(
+        status, request=httpx.Request("POST", vision.GROQ_VISION_URL), text="Private request details",
+    )
+    monkeypatch.setattr(vision.httpx, "post", lambda *args, **kwargs: response)
+    with pytest.raises(ExtractionError, match=error) as raised:
+        vision.extract_image_with_groq(PNG, "image/png", api_key="test-key")
+    assert "Private request details" not in str(raised.value)
+
+
+def test_vision_timeout_has_clear_error(monkeypatch):
+    def post(*args, **kwargs):
+        raise httpx.ReadTimeout("Timed out")
+
+    monkeypatch.setattr(vision.httpx, "post", post)
+    with pytest.raises(ExtractionError, match="Could not reach Groq"):
+        vision.extract_image_with_groq(PNG, "image/png", api_key="test-key")
 
 
 @pytest.mark.parametrize(("extension", "content", "expected"), [
