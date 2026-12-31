@@ -1,7 +1,7 @@
 # Simple Inbox
 
-Save a public video link or upload a screenshot and reopen it to see the
-original source and extracted text. PDF uploads, video frame text extraction,
+Save a public video link or upload a screenshot or PDF and reopen it to see the
+original source and extracted text. Video frame text extraction
 and the MCP server are not yet included in this
 [project charter](Simple-Inbox-Project-Charter.md) release.
 
@@ -23,11 +23,14 @@ with captions and choose **Save link**, then click the saved item's title to
 open it. Processing happens in the background. If the video cannot be read,
 the item stays in the inbox with an explanation and a **Retry** option.
 
-Choose **Upload image** to save a PNG, JPG, or WebP up to 10 MB. The image is
-stored locally and sent to Groq for a short description and text extraction.
-Set `GROQ_API_KEY` before starting the app to enable extraction. Failed
-extractions remain in the inbox and can be retried or deleted. Deleting an
-image item also removes the local file.
+Choose **Upload image or PDF** to save a PNG, JPG, WebP, or PDF up to 10 MB.
+Images are sent to Groq for a short description and text extraction, which
+requires `GROQ_API_KEY`. PDF text is extracted locally with page references;
+when a key is configured, up to the first 8,000 characters are sent to Groq
+for a short summary. If Groq is not configured or is unavailable, the summary
+uses an excerpt instead. PDFs need selectable text; scanned PDFs are not
+OCRed. Failed extractions remain in the inbox and can be retried or deleted.
+Deleting an upload also removes the local file.
 
 The local server has no authentication and uses a single worker. Keep it bound
 to localhost and submit only trusted public links; do not expose it directly
@@ -38,10 +41,11 @@ audio redirects, so this is not a sandbox for untrusted URLs.
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_PATH` | `data/simple_inbox.db` | SQLite file for the inbox |
-| `UPLOAD_DIR` | `data/uploads` | Local directory for original uploaded images |
-| `GROQ_API_KEY` | Unset | [Groq API key](https://console.groq.com/keys) for image extraction and optional video transcription |
+| `UPLOAD_DIR` | `data/uploads` | Local directory for original uploaded images and PDFs |
+| `GROQ_API_KEY` | Unset | [Groq API key](https://console.groq.com/keys) for image extraction, optional PDF summaries, and optional video transcription |
 | `GROQ_WHISPER_MODEL` | `whisper-large-v3-turbo` | Model sent to Groq's audio transcription endpoint |
 | `GROQ_VISION_MODEL` | `qwen/qwen3.8-27b` | Model sent to Groq's image extraction endpoint |
+| `GROQ_TEXT_MODEL` | `llama-3.1-8b-instant` | Model used to summarize PDF text |
 
 The fallback downloads a supported audio file (or an MP4 if no audio-only track
 is available) and sends it to Groq, subject to the 25 MB free-plan upload limit.

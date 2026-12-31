@@ -31,7 +31,7 @@
   </header>
   <main class="wrap">
     <section class="capture" aria-labelledby="heading">
-      <h1 id="heading">Save a video or screenshot</h1>
+      <h1 id="heading">Save a video, screenshot, or PDF</h1>
       <p>Keep the original source and extracted text in one place.</p>
       <form id="capture-form">
         <label class="sr-only" for="video-url">Public video URL</label>
@@ -43,10 +43,10 @@
             <input id="video-url" name="url" type="url" placeholder="https://…" maxlength="4096" required>
             <button id="save-button" class="primary" type="submit">Save link</button>
           </div>
-          <div class="image-capture">
-            <input id="image-file" type="file" accept=".png,.jpg,.jpeg,.webp" hidden>
-            <button id="upload-button" type="button" aria-describedby="image-formats">Upload image</button>
-            <span id="image-formats" class="hint">PNG, JPG, or WebP · up to 10 MB</span>
+          <div class="file-capture">
+            <input id="upload-file" type="file" accept=".png,.jpg,.jpeg,.webp,.pdf" hidden>
+            <button id="upload-button" type="button" aria-describedby="file-formats">Upload image or PDF</button>
+            <span id="file-formats" class="hint">PNG, JPG, WebP, or PDF · up to 10 MB</span>
           </div>
         </div>
         <p id="form-error" class="notice" role="alert" hidden></p>
