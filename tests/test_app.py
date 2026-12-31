@@ -384,7 +384,8 @@ def test_upload_extract_summarize_and_serve_pdf(client, monkeypatch, tmp_path):
         assert url == vision.GROQ_VISION_URL
         assert headers["Authorization"] == "Bearer test-key"
         assert json["model"] == "openai/gpt-oss-20b"
-        assert json["max_completion_tokens"] == 200
+        assert json["max_completion_tokens"] == 400
+        assert json["reasoning_effort"] == "low"
         assert json["messages"][-1] == {"role": "user", "content": expected_text[:8000]}
         return httpx.Response(
             200, request=httpx.Request("POST", url),
@@ -449,6 +450,7 @@ def test_pdf_groq_failure_uses_local_summary(monkeypatch, response_kind):
 
     def post(url, *, headers, json, timeout):
         assert json["model"] == "test-model"
+        assert "reasoning_effort" not in json
         request = httpx.Request("POST", url)
         if response_kind == "rate limit":
             return httpx.Response(429, request=request)
