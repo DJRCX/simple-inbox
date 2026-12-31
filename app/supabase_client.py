@@ -8,9 +8,12 @@ from uuid import UUID
 
 import httpx
 
+from .api_tokens import TOKEN_FIELDS, generate_token, hash_token
+
 
 logger = logging.getLogger(__name__)
 ITEMS = "/rest/v1/items"
+API_TOKENS = "/rest/v1/api_tokens"
 ITEM_COLUMNS = (
     "id,url,status,title,caption,transcript,transcript_source,error_reason,created_at,"
     "updated_at,item_type,original_filename,file_path,summary,extracted_text,screen_text,"
@@ -98,6 +101,17 @@ def _service_request(config, method, path, *, headers=None, **kwargs):
     return _request(config, method, path, headers={**auth_headers, **(headers or {})}, **kwargs)
 
 
+def verify_api_token(config, token):
+    response = _service_request(
+        config, "PATCH", API_TOKENS,
+        params={"token_hash": f"eq.{hash_token(token)}", "select": "user_id"},
+        headers={"Prefer": "return=representation"},
+        json={"last_used_at": datetime.now(timezone.utc).isoformat()},
+    )
+    rows = response.json()
+    return rows[0]["user_id"] if rows else None
+
+
 def initialize(config):
     now = datetime.now(timezone.utc)
     try:
@@ -129,8 +143,10 @@ class SupabaseInbox:
         )
         return response.json()
 
-    def list_items(self, q=None, item_type=None):
+    def list_items(self, q=None, item_type=None, limit=None):
         filters = {"order": "id.desc"}
+        if limit is not None:
+            filters["limit"] = limit
         if item_type is not None:
             filters["item_type"] = f"eq.{item_type}"
         if q and q.strip():
@@ -175,6 +191,29 @@ class SupabaseInbox:
 
     def delete_item(self, item_id):
         return self._items("DELETE", item_id=item_id)
+
+    def create_api_token(self, name):
+        token, row = generate_token(name)
+        response = _service_request(
+            self.config, "POST", API_TOKENS, params={"select": ",".join(TOKEN_FIELDS)},
+            headers={"Prefer": "return=representation"}, json={**row, "user_id": self.user_id},
+        )
+        return {**response.json()[0], "token": token}
+
+    def list_api_tokens(self):
+        response = _service_request(self.config, "GET", API_TOKENS, params={
+            "select": ",".join(TOKEN_FIELDS), "user_id": f"eq.{self.user_id}",
+            "order": "created_at.desc,id.desc",
+        })
+        return response.json()
+
+    def delete_api_token(self, token_id):
+        response = _service_request(
+            self.config, "DELETE", API_TOKENS,
+            params={"select": "id", "id": f"eq.{token_id}", "user_id": f"eq.{self.user_id}"},
+            headers={"Prefer": "return=representation"},
+        )
+        return bool(response.json())
 
     def _object_url(self, object_path):
         if not object_path or not re.fullmatch(

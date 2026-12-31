@@ -23,6 +23,7 @@
         Simple Inbox
       </span>
       <div class="chrome-controls">
+        <button id="connect-ai" type="button" aria-haspopup="dialog" hidden>Connect AI</button>
         <div id="account" class="account" hidden>
           <span id="account-email"></span>
           <button id="sign-out" type="button">Sign out</button>
@@ -107,5 +108,46 @@
     </div>
     </div>
   </main>
+  <dialog id="connect-dialog" aria-labelledby="connect-heading">
+    <header class="connect-header">
+      <h2 id="connect-heading">Connect AI</h2>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </header>
+    <p class="hint">Connect an AI client to search, read, or delete items in your inbox.</p>
+    <section class="connect-section" aria-labelledby="tokens-heading">
+      <h3 id="tokens-heading">API tokens</h3>
+      <form id="token-form">
+        <label for="token-name">Token name</label>
+        <div class="connect-form-row">
+          <input id="token-name" name="token-name" placeholder="For example, Claude Code" maxlength="100" required autofocus>
+          <button id="create-token" class="primary" type="submit">Create token</button>
+        </div>
+      </form>
+      <div id="new-token" class="connect-secret" hidden>
+        <p class="hint">Copy this token now. It won't be shown again after you close this dialog.</p>
+        <code id="token-value"></code>
+        <button id="copy-token" type="button">Copy token</button>
+      </div>
+      <p id="token-list-status" class="hint" role="status"></p>
+      <ul id="token-list" class="token-list" aria-label="API tokens"></ul>
+    </section>
+    <section class="connect-section" aria-labelledby="client-heading">
+      <h3 id="client-heading">Set up your client</h3>
+      <p id="connect-help" class="hint"></p>
+      <div id="client-tabs" class="client-tabs" role="tablist" aria-label="MCP clients">
+        <button id="client-claude" type="button" role="tab" aria-controls="client-config" aria-selected="true">Claude Code</button>
+        <button id="client-vscode" type="button" role="tab" aria-controls="client-config" aria-selected="false" tabindex="-1">VS Code / GitHub Copilot</button>
+        <button id="client-antigravity" type="button" role="tab" aria-controls="client-config" aria-selected="false" tabindex="-1">Antigravity</button>
+        <button id="client-grok" type="button" role="tab" aria-controls="client-config" aria-selected="false" tabindex="-1">Grok Build</button>
+      </div>
+      <div id="client-config" role="tabpanel" aria-labelledby="client-claude">
+        <p id="client-instructions" class="hint"></p>
+        <pre class="connect-code"><code id="client-snippet"></code></pre>
+        <button id="copy-config" type="button">Copy configuration</button>
+      </div>
+    </section>
+    <p id="connect-status" class="hint" role="status"></p>
+    <p id="connect-error" class="notice" role="alert" hidden></p>
+  </dialog>
 </body>
 </html>

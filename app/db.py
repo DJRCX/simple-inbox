@@ -3,6 +3,8 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from .api_tokens import TOKEN_FIELDS, generate_token, hash_token
+
 
 UPLOAD_COLUMNS = {
     "item_type": "TEXT NOT NULL DEFAULT 'video' CHECK (item_type IN ('video', 'image', 'pdf'))",
@@ -57,6 +59,16 @@ def initialize():
         for name, definition in UPLOAD_COLUMNS.items():
             if name not in columns:
                 connection.execute(f"ALTER TABLE items ADD COLUMN {name} {definition}")
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS api_tokens (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                prefix TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                last_used_at TEXT
+            )
+        """)
         create_search_index(connection)
         connection.execute("""
             UPDATE items SET status = 'failed',
@@ -120,7 +132,7 @@ def _build_fts_query(q):
     return " ".join('"' + term.replace('"', '""') + '"' for term in terms)
 
 
-def list_items(q=None, item_type=None):
+def list_items(q=None, item_type=None, limit=None):
     match = _build_fts_query(q)
     if match == "":
         return []
@@ -142,8 +154,12 @@ def list_items(q=None, item_type=None):
         params.append(item_type)
     if conditions:
         query += " WHERE " + " AND ".join(conditions)
+    query += f" ORDER BY {order}"
+    if limit is not None:
+        query += " LIMIT ?"
+        params.append(limit)
     with connect() as connection:
-        return [dict(row) for row in connection.execute(f"{query} ORDER BY {order}", params)]
+        return [dict(row) for row in connection.execute(query, params)]
 
 
 def get_item(item_id):
@@ -187,3 +203,36 @@ def finish_item(item_id, *, status, title, caption, transcript=None,
 def delete_item(item_id):
     with connect() as connection:
         return connection.execute("DELETE FROM items WHERE id = ?", (item_id,)).rowcount
+
+
+def create_api_token(name):
+    token, row = generate_token(name)
+    with connect() as connection:
+        connection.execute("""
+            INSERT INTO api_tokens (id, name, prefix, token_hash)
+            VALUES (:id, :name, :prefix, :token_hash)
+        """, row)
+        metadata = connection.execute(
+            f"SELECT {', '.join(TOKEN_FIELDS)} FROM api_tokens WHERE id = ?", (row["id"],)
+        ).fetchone()
+    return {**dict(metadata), "token": token}
+
+
+def list_api_tokens():
+    with connect() as connection:
+        return [dict(row) for row in connection.execute(
+            f"SELECT {', '.join(TOKEN_FIELDS)} FROM api_tokens ORDER BY created_at DESC, id DESC"
+        )]
+
+
+def delete_api_token(token_id):
+    with connect() as connection:
+        return connection.execute("DELETE FROM api_tokens WHERE id = ?", (token_id,)).rowcount > 0
+
+
+def verify_api_token(token):
+    with connect() as connection:
+        return connection.execute("""
+            UPDATE api_tokens SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE token_hash = ?
+        """, (hash_token(token),)).rowcount > 0

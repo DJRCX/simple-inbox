@@ -1,9 +1,8 @@
 # Simple Inbox
 
 Save a public video link or upload a screenshot or PDF and reopen it to see the
-original source and extracted text. Video frame text extraction
-and the MCP server are not yet included in this
-[project charter](Simple-Inbox-Project-Charter.md) release.
+original source and extracted text. Connect an AI client to search, read,
+or delete saved items through MCP.
 
 ## Run locally
 
@@ -81,6 +80,23 @@ The Supabase-backed app marks all processing items as failed at startup so they
 can be retried, just as in local mode. Run one app instance with one worker to
 avoid interrupting work in another instance. Supabase sign-in does not sandbox
 media extraction: still submit only trusted public links.
+
+## Connect an AI client
+
+In Supabase mode, apply [`002_api_tokens.sql`](supabase/migrations/002_api_tokens.sql)
+before using **Connect AI**. Existing Supabase installations only need the new
+migration; local SQLite creates the token table on startup.
+
+Open **Connect AI**, create a named API token, and copy the configuration for
+Claude Code, VS Code / GitHub Copilot, Antigravity, or Grok Build. The token is
+shown only when created. Keep it private: it grants access to search,
+read, and permanently delete items in your inbox. You can revoke it from the
+same dialog without affecting other tokens or your signed-in session.
+
+The MCP endpoint is `POST /mcp` (Streamable HTTP) with
+`Authorization: Bearer <token>`. Supabase mode also accepts a Supabase user
+access token, and SQLite mode allows local clients to omit the header.
+Keep unauthenticated SQLite instances bound to localhost.
 
 ## Supported platforms
 

@@ -3,16 +3,17 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import quote
-from uuid import uuid4
+from urllib.parse import quote, urlsplit
+from uuid import UUID, uuid4
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Response, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
-from . import db, supabase_client
+from . import db, mcp_server, supabase_client
+from .api_tokens import TOKEN_MARKER
 from .extractor import ExtractionError, extract_video, validate_url
 from .pdf import MAX_PDF_BYTES, PDF_MIME_TYPE, detect_pdf_mime, extract_pdf
 from .vision import IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, detect_image_mime, extract_image_with_groq
@@ -40,6 +41,10 @@ class Link(BaseModel):
     url: str = Field(max_length=4096)
 
 
+class NewApiToken(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
 @app.exception_handler(supabase_client.SupabaseUnavailable)
 async def supabase_unavailable(request, exc):
     return JSONResponse(status_code=502, content={"detail": "Supabase is unavailable. Try again."})
@@ -65,6 +70,36 @@ def get_inbox(user=Depends(get_current_user)):
 
 
 Inbox = Annotated[object, Depends(get_inbox)]
+
+
+def get_mcp_inbox(request: Request, credentials=Depends(HTTPBearer(auto_error=False))):
+    config = supabase_client.get_supabase_config()
+    origin = request.headers.get("origin")
+    if origin is not None:
+        valid_origin = origin == f"{request.url.scheme}://{request.url.netloc}"
+        if config is None:
+            valid_origin = valid_origin and urlsplit(origin).hostname in ("localhost", "127.0.0.1", "::1")
+        if not valid_origin:
+            raise HTTPException(status_code=403, detail="Origin not allowed.")
+    if config is None and "authorization" not in request.headers:
+        return db
+    token = credentials.credentials if credentials else ""
+    if token and token.isascii() and all(33 <= ord(char) <= 126 for char in token):
+        if config is None:
+            if db.verify_api_token(token):
+                return db
+        else:
+            if token.startswith(TOKEN_MARKER):
+                user_id = supabase_client.verify_api_token(config, token)
+            else:
+                try:
+                    user_id = supabase_client.verify_access_token(config, token)["id"]
+                except supabase_client.InvalidAccessToken:
+                    user_id = None
+            if user_id is not None:
+                return supabase_client.SupabaseInbox(config, user_id)
+    raise HTTPException(status_code=401, detail="Invalid or missing credentials.",
+                        headers={"WWW-Authenticate": "Bearer"})
 
 
 def process_item(item_id, url, inbox=db):
@@ -180,6 +215,39 @@ def auth_config():
 @app.get("/api/me")
 def me(user=Depends(get_current_user)):
     return {"mode": "local" if user is None else "supabase", "user": user}
+
+
+@app.post("/api/tokens", status_code=201)
+def create_api_token(body: NewApiToken, inbox: Inbox, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return inbox.create_api_token(body.name)
+
+
+@app.get("/api/tokens")
+def list_api_tokens(inbox: Inbox, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return inbox.list_api_tokens()
+
+
+@app.delete("/api/tokens/{token_id}", status_code=204)
+def delete_api_token(token_id: UUID, inbox: Inbox):
+    if not inbox.delete_api_token(str(token_id)):
+        raise HTTPException(status_code=404, detail="API token not found.")
+    return Response(status_code=204)
+
+
+@app.post("/mcp")
+def remote_mcp(
+    request: Request,
+    inbox=Depends(get_mcp_inbox),
+    message=Depends(mcp_server.read_message),
+):
+    version = request.headers.get("mcp-protocol-version")
+    if version is not None and version not in mcp_server.PROTOCOL_VERSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported MCP protocol version.")
+    response = mcp_server.handle_message(message, inbox, delete_item)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/api/items")
