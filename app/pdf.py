@@ -13,7 +13,7 @@ from .vision import GROQ_VISION_URL as GROQ_CHAT_URL
 
 MAX_PDF_BYTES = 10 * 1024 * 1024
 PDF_MIME_TYPE = "application/pdf"
-DEFAULT_MODEL = "llama-3.1-8b-instant"
+DEFAULT_MODEL = "openai/gpt-oss-20b"
 MAX_SUMMARY_INPUT = 8_000
 MAX_COMPLETION_TOKENS = 200
 PROMPT = (

@@ -383,7 +383,7 @@ def test_upload_extract_summarize_and_serve_pdf(client, monkeypatch, tmp_path):
         post_calls.append(url)
         assert url == vision.GROQ_VISION_URL
         assert headers["Authorization"] == "Bearer test-key"
-        assert json["model"] == "llama-3.1-8b-instant"
+        assert json["model"] == "openai/gpt-oss-20b"
         assert json["max_completion_tokens"] == 200
         assert json["messages"][-1] == {"role": "user", "content": expected_text[:8000]}
         return httpx.Response(

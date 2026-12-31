@@ -45,7 +45,7 @@ audio redirects, so this is not a sandbox for untrusted URLs.
 | `GROQ_API_KEY` | Unset | [Groq API key](https://console.groq.com/keys) for image extraction, optional PDF summaries, and optional video transcription |
 | `GROQ_WHISPER_MODEL` | `whisper-large-v3-turbo` | Model sent to Groq's audio transcription endpoint |
 | `GROQ_VISION_MODEL` | `qwen/qwen3.8-27b` | Model sent to Groq's image extraction endpoint |
-| `GROQ_TEXT_MODEL` | `llama-3.1-8b-instant` | Model used to summarize PDF text |
+| `GROQ_TEXT_MODEL` | `openai/gpt-oss-20b` | Model used to summarize PDF text |
 
 The fallback downloads a supported audio file (or an MP4 if no audio-only track
 is available) and sends it to Groq, subject to the 25 MB free-plan upload limit.
