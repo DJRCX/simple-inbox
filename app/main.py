@@ -2,15 +2,17 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
+from urllib.parse import quote
 from uuid import uuid4
 
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Response, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.security import HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import db
+from . import db, supabase_client
 from .extractor import ExtractionError, extract_video, validate_url
 from .pdf import MAX_PDF_BYTES, PDF_MIME_TYPE, detect_pdf_mime, extract_pdf
 from .vision import IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, detect_image_mime, extract_image_with_groq
@@ -22,7 +24,11 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app):
-    db.initialize()
+    config = supabase_client.get_supabase_config()
+    if config is None:
+        db.initialize()
+    else:
+        supabase_client.initialize(config)
     yield
 
 
@@ -34,20 +40,47 @@ class Link(BaseModel):
     url: str = Field(max_length=4096)
 
 
-def process_item(item_id, url):
+@app.exception_handler(supabase_client.SupabaseUnavailable)
+async def supabase_unavailable(request, exc):
+    return JSONResponse(status_code=502, content={"detail": "Supabase is unavailable. Try again."})
+
+
+def get_current_user(credentials=Depends(HTTPBearer(auto_error=False))):
+    config = supabase_client.get_supabase_config()
+    if config is None:
+        return None
+    token = credentials.credentials if credentials else ""
+    if token and token.isascii() and all(33 <= ord(char) <= 126 for char in token):
+        try:
+            return supabase_client.verify_access_token(config, token)
+        except supabase_client.InvalidAccessToken:
+            pass
+    raise HTTPException(status_code=401, detail="Sign in to continue.", headers={"WWW-Authenticate": "Bearer"})
+
+
+def get_inbox(user=Depends(get_current_user)):
+    if user is None:
+        return db
+    return supabase_client.SupabaseInbox(supabase_client.get_supabase_config(), user["id"])
+
+
+Inbox = Annotated[object, Depends(get_inbox)]
+
+
+def process_item(item_id, url, inbox=db):
     try:
         extracted = extract_video(url)
     except ExtractionError as exc:
-        db.finish_item(
+        inbox.finish_item(
             item_id, status="failed", title=exc.title, caption=exc.caption, error_reason=str(exc)
         )
     except Exception:
-        db.finish_item(
+        inbox.finish_item(
             item_id, status="failed", title=None, caption=None,
             error_reason="An unexpected error occurred while processing the video. Try again.",
         )
     else:
-        db.finish_item(
+        inbox.finish_item(
             item_id, status="ready", title=extracted.title, caption=extracted.caption,
             transcript=extracted.transcript, transcript_source=extracted.transcript_source,
             summary=extracted.summary, screen_text=extracted.screen_text,
@@ -67,17 +100,23 @@ def stored_file_path(filename):
     return path if directory in path.parents else None
 
 
-def process_image_item(item_id, stored_filename):
-    item = db.get_item(item_id)
+def read_upload(inbox, stored_filename):
+    if inbox is not db:
+        return inbox.download_file(stored_filename)
+    path = stored_file_path(stored_filename)
+    if path is None:
+        raise FileNotFoundError
+    return path.read_bytes()
+
+
+def process_image_item(item_id, stored_filename, inbox=db):
+    item = inbox.get_item(item_id)
     if item is None:
         return
     try:
-        path = stored_file_path(stored_filename)
-        if path is None:
-            raise FileNotFoundError
-        image = path.read_bytes()
+        image = read_upload(inbox, stored_filename)
         mime_type = detect_image_mime(image)
-        if not mime_type or mime_type != IMAGE_MIME_TYPES.get(path.suffix):
+        if not mime_type or mime_type != IMAGE_MIME_TYPES.get(Path(stored_filename).suffix):
             raise ExtractionError(
                 "The file does not match its image extension. Upload a valid PNG, JPG, or WebP image."
             )
@@ -89,24 +128,21 @@ def process_image_item(item_id, stored_filename):
     except Exception:
         reason = "An unexpected error occurred while processing the image. Try again."
     else:
-        db.finish_item(
+        inbox.finish_item(
             item_id, status="ready", title=extracted.title or item["original_filename"],
             caption=None, summary=extracted.summary, extracted_text=extracted.extracted_text,
             uncertain_notes=extracted.uncertain_notes,
         )
         return
-    db.finish_item(item_id, status="failed", title=None, caption=None, error_reason=reason)
+    inbox.finish_item(item_id, status="failed", title=None, caption=None, error_reason=reason)
 
 
-def process_pdf_item(item_id, stored_filename):
-    item = db.get_item(item_id)
+def process_pdf_item(item_id, stored_filename, inbox=db):
+    item = inbox.get_item(item_id)
     if item is None:
         return
     try:
-        path = stored_file_path(stored_filename)
-        if path is None:
-            raise FileNotFoundError
-        extracted = extract_pdf(path.read_bytes(), filename=item["original_filename"])
+        extracted = extract_pdf(read_upload(inbox, stored_filename), filename=item["original_filename"])
     except FileNotFoundError:
         reason = "The original PDF file is missing. Upload it again."
     except ExtractionError as exc:
@@ -114,13 +150,13 @@ def process_pdf_item(item_id, stored_filename):
     except Exception:
         reason = "An unexpected error occurred while processing the PDF. Try again."
     else:
-        db.finish_item(
+        inbox.finish_item(
             item_id, status="ready", title=extracted.title or item["original_filename"],
             caption=None, summary=extracted.summary, extracted_text=extracted.extracted_text,
             uncertain_notes=extracted.uncertain_notes,
         )
         return
-    db.finish_item(item_id, status="failed", title=None, caption=None, error_reason=reason)
+    inbox.finish_item(item_id, status="failed", title=None, caption=None, error_reason=reason)
 
 
 @app.get("/", include_in_schema=False)
@@ -133,24 +169,37 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/api/auth/config")
+def auth_config():
+    config = supabase_client.get_supabase_config()
+    if config is None:
+        return {"mode": "local"}
+    return {"mode": "supabase", "supabase_url": config.url, "supabase_anon_key": config.anon_key}
+
+
+@app.get("/api/me")
+def me(user=Depends(get_current_user)):
+    return {"mode": "local" if user is None else "supabase", "user": user}
+
+
 @app.get("/api/items")
-def list_items(q: str | None = None, item_type: Literal["video", "image", "pdf"] | None = None):
-    return db.list_items(q=q, item_type=item_type)
+def list_items(inbox: Inbox, q: str | None = None, item_type: Literal["video", "image", "pdf"] | None = None):
+    return inbox.list_items(q=q, item_type=item_type)
 
 
 @app.post("/api/items", status_code=201)
-def add_item(link: Link, background_tasks: BackgroundTasks):
+def add_item(link: Link, background_tasks: BackgroundTasks, inbox: Inbox):
     try:
         url = validate_url(link.url)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
-    item = db.create_item(url)
-    background_tasks.add_task(process_item, item["id"], url)
+    item = inbox.create_item(url)
+    background_tasks.add_task(process_item, item["id"], url, inbox)
     return item
 
 
 @app.post("/api/items/upload", status_code=201)
-def upload_file(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+def upload_file(background_tasks: BackgroundTasks, inbox: Inbox, file: UploadFile = File(...)):
     filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
     extension = Path(filename).suffix.lower()
     if extension == ".pdf":
@@ -164,32 +213,59 @@ def upload_file(background_tasks: BackgroundTasks, file: UploadFile = File(...))
         raise HTTPException(status_code=422, detail=f"The {label} file is empty.")
     if len(data) > limit:
         raise HTTPException(status_code=422, detail=f"The {label} must be 10 MB or smaller.")
-    directory = upload_directory()
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{uuid4().hex}{extension}"
-    try:
-        path.write_bytes(data)
-        item = db.create_uploaded_item(item_type, filename, path.name)
-    except Exception:
-        path.unlink(missing_ok=True)
-        raise
-    background_tasks.add_task(process_upload, item["id"], path.name)
+    stored_filename = f"{uuid4().hex}{extension}"
+    if inbox is db:
+        directory = upload_directory()
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / stored_filename
+        try:
+            path.write_bytes(data)
+            item = inbox.create_uploaded_item(item_type, filename, stored_filename)
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+    else:
+        stored_filename = f"{inbox.user_id}/{stored_filename}"
+        mime_type = PDF_MIME_TYPE if item_type == "pdf" else IMAGE_MIME_TYPES[extension]
+        inbox.upload_file(stored_filename, data, mime_type)
+        try:
+            item = inbox.create_uploaded_item(item_type, filename, stored_filename)
+        except Exception:
+            inbox.delete_file(stored_filename)
+            raise
+    background_tasks.add_task(process_upload, item["id"], stored_filename, inbox)
     return item
 
 
 @app.get("/api/items/{item_id}")
-def get_item(item_id: int):
-    item = db.get_item(item_id)
+def get_item(item_id: int, inbox: Inbox):
+    item = inbox.get_item(item_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Item not found.")
     return item
 
 
 @app.get("/api/items/{item_id}/file")
-def get_uploaded_file(item_id: int):
-    item = get_item(item_id)
+def get_uploaded_file(item_id: int, inbox: Inbox):
+    item = get_item(item_id, inbox)
     is_pdf = item["item_type"] == "pdf"
-    path = stored_file_path(item["file_path"]) if item["item_type"] in ("image", "pdf") else None
+    filename = item["file_path"] if item["item_type"] in ("image", "pdf") else None
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if filename and inbox is not db:
+        try:
+            data = inbox.download_file(filename)
+        except FileNotFoundError:
+            pass
+        else:
+            mime_type = upload_mime(data[:12], Path(filename).suffix, is_pdf)
+            if mime_type:
+                headers["Cache-Control"] = "private, no-store"
+                if is_pdf and item["original_filename"]:
+                    headers["Content-Disposition"] = "inline; filename*=UTF-8''" + quote(
+                        item["original_filename"], safe="",
+                    )
+                return Response(content=data, media_type=mime_type, headers=headers)
+    path = stored_file_path(filename) if inbox is db else None
     if path is not None and path.is_file():
         try:
             with path.open("rb") as source:
@@ -197,44 +273,52 @@ def get_uploaded_file(item_id: int):
         except FileNotFoundError:
             pass
         else:
-            headers = {"X-Content-Type-Options": "nosniff"}
-            if is_pdf and path.suffix == ".pdf" and detect_pdf_mime(header):
+            mime_type = upload_mime(header, path.suffix, is_pdf)
+            if mime_type and is_pdf:
                 return FileResponse(
                     path, media_type=PDF_MIME_TYPE, headers=headers,
                     filename=item["original_filename"], content_disposition_type="inline",
                 )
-            if not is_pdf:
-                mime_type = detect_image_mime(header)
-                if mime_type and mime_type == IMAGE_MIME_TYPES.get(path.suffix):
-                    return FileResponse(path, media_type=mime_type, headers=headers)
+            if mime_type:
+                return FileResponse(path, media_type=mime_type, headers=headers)
     label = "PDF" if is_pdf else "Image"
     raise HTTPException(status_code=404, detail=f"{label} file not found.")
 
 
+def upload_mime(header, suffix, is_pdf):
+    if is_pdf:
+        return PDF_MIME_TYPE if suffix == ".pdf" and detect_pdf_mime(header) else None
+    mime_type = detect_image_mime(header)
+    return mime_type if mime_type == IMAGE_MIME_TYPES.get(suffix) else None
+
+
 @app.post("/api/items/{item_id}/retry")
-def retry_item(item_id: int, background_tasks: BackgroundTasks):
-    item = get_item(item_id)
+def retry_item(item_id: int, background_tasks: BackgroundTasks, inbox: Inbox):
+    item = get_item(item_id, inbox)
     if item["item_type"] not in ("video", "image", "pdf"):
         raise HTTPException(status_code=409, detail="This item type cannot be retried.")
-    if not db.retry_item(item_id):
-        get_item(item_id)
+    if not inbox.retry_item(item_id):
+        get_item(item_id, inbox)
         raise HTTPException(status_code=409, detail="Only failed items can be retried.")
-    item = get_item(item_id)
+    item = get_item(item_id, inbox)
     if item["item_type"] == "image":
-        background_tasks.add_task(process_image_item, item_id, item["file_path"])
+        background_tasks.add_task(process_image_item, item_id, item["file_path"], inbox)
     elif item["item_type"] == "pdf":
-        background_tasks.add_task(process_pdf_item, item_id, item["file_path"])
+        background_tasks.add_task(process_pdf_item, item_id, item["file_path"], inbox)
     else:
-        background_tasks.add_task(process_item, item_id, item["url"])
+        background_tasks.add_task(process_item, item_id, item["url"], inbox)
     return item
 
 
 @app.delete("/api/items/{item_id}", status_code=204)
-def delete_item(item_id: int):
-    item = get_item(item_id)
-    path = stored_file_path(item["file_path"])
-    if not db.delete_item(item_id):
+def delete_item(item_id: int, inbox: Inbox):
+    item = get_item(item_id, inbox)
+    if not inbox.delete_item(item_id):
         raise HTTPException(status_code=404, detail="Item not found.")
+    if inbox is not db:
+        inbox.delete_file(item["file_path"])
+        return Response(status_code=204)
+    path = stored_file_path(item["file_path"])
     if path is not None:
         try:
             path.unlink(missing_ok=True)

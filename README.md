@@ -52,6 +52,35 @@ is available) and sends it to Groq, subject to the 25 MB free-plan upload limit.
 If the fallback is off and a video has no readable subtitle track, the item
 keeps its extracted description and is marked failed with a reason.
 
+## Optional Supabase mode
+
+The default is SQLite and local uploads with no account required. Setting
+`SUPABASE_URL` switches the entire app to Supabase Auth, Postgres, and private
+Storage. It does not move your existing SQLite items or local files.
+
+1. Create a Supabase project and run
+   [`supabase/migrations/001_initial.sql`](supabase/migrations/001_initial.sql)
+   in the project's SQL Editor (or apply it through the Supabase CLI). This sets
+   up the items table, search indexes, row-level access rules, and private
+   `simple-inbox` bucket.
+2. Enable email/password sign-in in Supabase Auth, and configure the Site URL
+   and allowed redirect URLs for your Simple Inbox origin (for local testing,
+   `http://127.0.0.1:8000`). If email confirmation is enabled, users confirm via
+   email before signing in.
+3. Set the following variables and restart Uvicorn. Open Simple Inbox to sign up
+   or sign in; each account has a separate inbox.
+
+| Environment variable | Purpose |
+| --- | --- |
+| `SUPABASE_URL` | Project URL, such as `https://your-project.supabase.co` |
+| `SUPABASE_ANON_KEY` | Public project's `anon` key or publishable key |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only project's `service_role` key or secret key; never share it with clients or commit it |
+| `SUPABASE_STORAGE_BUCKET` | Optional bucket ID; defaults to `simple-inbox`. If choosing a different ID, replace the bucket ID in the migration before applying it. Ensure the configured bucket is private. |
+
+Items that have been processing for more than one hour when the Supabase-backed
+app starts are marked failed so they can be retried. Supabase sign-in does not
+sandbox media extraction: still submit only trusted public links.
+
 ## Supported platforms
 
 | Platform | Public video links |
@@ -75,4 +104,4 @@ the server's IP even for public posts.
 python -m pytest -v
 ```
 
-The tests use an isolated SQLite file and mock external services.
+The tests use an isolated SQLite file and mock external services, including Supabase.

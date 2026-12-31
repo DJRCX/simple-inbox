@@ -47,6 +47,19 @@ const clearSearch = document.querySelector("#clear-search");
 const typeFilters = document.querySelectorAll(".type-filters button");
 const resetFilters = document.querySelector("#reset-filters");
 const detail = document.querySelector("#detail");
+const inboxView = document.querySelector("#inbox-view");
+const startupStatus = document.querySelector("#startup-status");
+const authView = document.querySelector("#auth-view");
+const authForm = document.querySelector("#auth-form");
+const authHeading = document.querySelector("#auth-heading");
+const authPassword = document.querySelector("#auth-password");
+const authSubmit = document.querySelector("#auth-submit");
+const authToggle = document.querySelector("#auth-toggle");
+const authError = document.querySelector("#auth-error");
+const authMessage = document.querySelector("#auth-message");
+const account = document.querySelector("#account");
+const accountEmail = document.querySelector("#account-email");
+const signOut = document.querySelector("#sign-out");
 const labels = { processing: "Processing", ready: "Ready", failed: "Failed" };
 const types = { video: "Video", image: "Image", pdf: "PDF" };
 let items = [];
@@ -58,6 +71,12 @@ let searchTimer;
 let searchQuery = "";
 let activeType = "";
 let filteredResults = false;
+let authConfig;
+let session;
+let sessionGeneration = 0;
+let refreshSession;
+let signingUp = false;
+let detailObjectURL;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -84,10 +103,114 @@ function itemSource(item) {
     : element("span", "source filename", item.original_filename);
 }
 
+function sessionKey() {
+  return `simple-inbox-session:${authConfig.supabase_url}`;
+}
+
+function storeSession(value) {
+  session = value;
+  try {
+    if (value) localStorage.setItem(sessionKey(), JSON.stringify(value));
+    else localStorage.removeItem(sessionKey());
+  } catch {
+    // The current tab can still use an in-memory session.
+  }
+}
+
+function updateAuthNotice(node, message = "") {
+  node.textContent = message;
+  node.hidden = !message;
+}
+
+function showInbox(user) {
+  authView.hidden = true;
+  inboxView.hidden = false;
+  account.hidden = !user;
+  accountEmail.textContent = user?.email || "";
+  refresh();
+}
+
+function showSignIn(message) {
+  storeSession(null);
+  ++sessionGeneration;
+  ++refreshGeneration;
+  clearTimeout(searchTimer);
+  clearTimeout(pollTimer);
+  clearDetailObjectURL();
+  items = [];
+  previousDetail = previousList = undefined;
+  inboxView.hidden = account.hidden = true;
+  accountEmail.textContent = "";
+  list.replaceChildren();
+  detail.replaceChildren();
+  form.reset();
+  formError.hidden = true;
+  saveButton.disabled = uploadButton.disabled = false;
+  authView.hidden = false;
+  authForm.reset();
+  updateAuthNotice(authMessage);
+  updateAuthNotice(authError, message);
+}
+
+async function supabaseAuth(path, { body, token } = {}) {
+  const headers = { apikey: authConfig.supabase_anon_key };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body) headers["Content-Type"] = "application/json";
+  return fetch(`${authConfig.supabase_url}/auth/v1/${path}`, {
+    method: "POST", headers, body: body ? JSON.stringify(body) : undefined,
+  });
+}
+
+function refreshAccessToken(expired) {
+  if (!refreshSession) {
+    refreshSession = (async () => {
+      try {
+        const response = await supabaseAuth("token?grant_type=refresh_token", {
+          body: { refresh_token: expired.refresh_token },
+        });
+        if (!response.ok) return;
+        const renewed = await response.json();
+        if (session === expired && renewed.access_token && renewed.refresh_token) storeSession(renewed);
+      } catch {
+        // Reauthenticate when the session could not be refreshed.
+      } finally {
+        refreshSession = null;
+      }
+    })();
+  }
+  return refreshSession;
+}
+
+async function authenticatedFetch(url, options) {
+  if (authConfig.mode === "local") return fetch(url, options);
+  const generation = sessionGeneration;
+  const original = session;
+  const send = (token) => {
+    const headers = new Headers(options?.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    return fetch(url, { ...options, headers, cache: "no-store" });
+  };
+  if (!original) throw new Error("Sign in to continue.");
+  let response = await send(original.access_token);
+  if (response.status === 401 && generation === sessionGeneration) {
+    if (original === session && original.refresh_token) await refreshAccessToken(original);
+    if (generation === sessionGeneration && session !== original) {
+      response = await send(session.access_token);
+    }
+    if (response.status === 401 && generation === sessionGeneration) {
+      showSignIn("Your session has expired. Sign in again to continue.");
+    }
+  }
+  if (generation !== sessionGeneration) throw new Error("Sign in to continue.");
+  return response;
+}
+
 async function request(path, options) {
-  const response = await fetch(`/api/items${path}`, options);
+  const generation = sessionGeneration;
+  const response = await authenticatedFetch(`/api/items${path}`, options);
   if (response.status === 204) return null;
   const result = await response.json();
+  if (generation !== sessionGeneration) throw new Error("Sign in to continue.");
   if (!response.ok) {
     throw new Error(typeof result.detail === "string" ? result.detail : "The request failed. Try again.");
   }
@@ -136,8 +259,34 @@ function imagePreview(item) {
   const preview = element("img", "image-preview");
   preview.alt = `Original image: ${item.original_filename}`;
   preview.addEventListener("error", () => { preview.hidden = true; });
-  preview.src = `/api/items/${item.id}/file`;
+  setFileURL(preview, "src", item);
   return preview;
+}
+
+function clearDetailObjectURL() {
+  if (detailObjectURL) URL.revokeObjectURL(detailObjectURL);
+  detailObjectURL = undefined;
+}
+
+async function setFileURL(node, attribute, item, notice) {
+  const path = `/api/items/${item.id}/file`;
+  if (authConfig.mode === "local") {
+    node[attribute] = path;
+    return;
+  }
+  node.hidden = true;
+  try {
+    const response = await authenticatedFetch(path);
+    if (!response.ok) throw new Error("File unavailable.");
+    const blob = await response.blob();
+    if (!node.isConnected) return;
+    detailObjectURL = URL.createObjectURL(blob);
+    node[attribute] = detailObjectURL;
+    node.hidden = false;
+    if (notice) notice.hidden = true;
+  } catch {
+    if (notice) notice.textContent = "PDF unavailable.";
+  }
 }
 
 function renderDetail(item) {
@@ -145,6 +294,7 @@ function renderDetail(item) {
   const state = JSON.stringify([id, item]);
   if (state === previousDetail) return;
   previousDetail = state;
+  clearDetailObjectURL();
   const header = element("div", "panel-header");
   const heading = element("h2", "", "Saved item");
   heading.id = "detail-heading";
@@ -164,10 +314,17 @@ function renderDetail(item) {
     const source = element("div", "pdf-source");
     source.append(element("span", "item-type", types.pdf), itemSource(item));
     const link = element("a", "", "Open PDF");
-    link.href = `/api/items/${item.id}/file`;
     link.target = "_blank";
     link.rel = "noopener";
     source.append(link);
+    if (authConfig.mode === "supabase") {
+      const notice = element("span", "hint", "Loading PDF…");
+      notice.setAttribute("role", "status");
+      source.append(notice);
+      setFileURL(link, "href", item, notice);
+    } else {
+      setFileURL(link, "href", item);
+    }
     body.append(source);
   } else {
     body.append(itemSource(item));
@@ -224,6 +381,7 @@ function renderDetail(item) {
 }
 
 async function render() {
+  if (inboxView.hidden) return;
   renderList();
   const id = selectedId();
   const item = items.find((entry) => entry.id === id);
@@ -237,6 +395,7 @@ async function render() {
 }
 
 async function refresh() {
+  if (inboxView.hidden) return;
   clearTimeout(searchTimer);
   clearTimeout(pollTimer);
   const generation = ++refreshGeneration;
@@ -268,10 +427,12 @@ async function refresh() {
 }
 
 async function performAction(button, error, path, method) {
+  const generation = sessionGeneration;
   button.disabled = true;
   error.hidden = true;
   try {
     await request(path, { method });
+    if (generation !== sessionGeneration) return;
     if (method === "DELETE" && path === `/${selectedId()}`) {
       history.replaceState(null, "", location.pathname + location.search);
     }
@@ -285,19 +446,22 @@ async function performAction(button, error, path, method) {
 }
 
 async function capture(path, options, onSaved) {
+  const generation = sessionGeneration;
   saveButton.disabled = uploadButton.disabled = true;
   formError.hidden = true;
   try {
     const item = await request(path, options);
+    if (generation !== sessionGeneration) return;
     if (!filteredResults) items = [item, ...items.filter((entry) => entry.id !== item.id)];
     onSaved(item);
     render();
     await refresh();
   } catch (err) {
+    if (generation !== sessionGeneration) return;
     formError.textContent = err.message;
     formError.hidden = false;
   } finally {
-    saveButton.disabled = uploadButton.disabled = false;
+    if (generation === sessionGeneration) saveButton.disabled = uploadButton.disabled = false;
   }
 }
 
@@ -355,10 +519,101 @@ fileInput.addEventListener("change", () => {
 });
 
 window.addEventListener("hashchange", () => {
+  if (inboxView.hidden) return;
   render();
   if (selectedId()) {
     detail.focus({ preventScroll: true });
     if (matchMedia("(max-width: 46rem)").matches) detail.scrollIntoView();
   }
 });
-refresh();
+
+authToggle.addEventListener("click", () => {
+  signingUp = !signingUp;
+  authHeading.textContent = authSubmit.textContent = signingUp ? "Sign up" : "Sign in";
+  authToggle.textContent = signingUp ? "Back to sign in" : "Create an account";
+  authPassword.autocomplete = signingUp ? "new-password" : "current-password";
+  updateAuthNotice(authError);
+  updateAuthNotice(authMessage);
+});
+
+authForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  authSubmit.disabled = authToggle.disabled = true;
+  updateAuthNotice(authError);
+  updateAuthNotice(authMessage);
+  const email = authForm.elements.email.value.trim();
+  const password = authPassword.value;
+  try {
+    const path = signingUp ? `signup?redirect_to=${encodeURIComponent(location.origin)}`
+      : "token?grant_type=password";
+    const response = await supabaseAuth(path, { body: { email, password } });
+    const result = await response.json();
+    if (!response.ok) {
+      updateAuthNotice(authError, result.msg || result.error_description || "Authentication failed. Try again.");
+    } else if (result.access_token && result.refresh_token) {
+      storeSession(result);
+      await loadAccount();
+    } else if (signingUp) {
+      updateAuthNotice(authMessage, "Check your email to confirm your account, then sign in.");
+    } else {
+      updateAuthNotice(authError, "Authentication failed. Try again.");
+    }
+  } catch {
+    updateAuthNotice(authError, "Could not reach the sign-in service. Try again.");
+  } finally {
+    authPassword.value = "";
+    authSubmit.disabled = authToggle.disabled = false;
+  }
+});
+
+signOut.addEventListener("click", () => {
+  const token = session?.access_token;
+  showSignIn();
+  history.replaceState(null, "", location.pathname + location.search);
+  if (signingUp) authToggle.click();
+  authForm.elements.email.focus();
+  if (token) supabaseAuth("logout?scope=local", { token }).catch(() => {});
+});
+
+window.addEventListener("pagehide", (event) => {
+  if (!event.persisted) clearDetailObjectURL();
+});
+
+async function loadAccount() {
+  const response = await authenticatedFetch("/api/me");
+  if (!response.ok) throw new Error("Could not check your account.");
+  const { user } = await response.json();
+  showInbox(user);
+}
+
+async function initialize() {
+  try {
+    const response = await fetch("/api/auth/config", { cache: "no-store" });
+    if (!response.ok) throw new Error("Could not load configuration.");
+    authConfig = await response.json();
+  } catch {
+    startupStatus.textContent = "Could not load Simple Inbox. Reload the page to try again.";
+    return;
+  }
+  startupStatus.hidden = true;
+  if (authConfig.mode === "local") {
+    showInbox();
+    return;
+  }
+  try {
+    session = JSON.parse(localStorage.getItem(sessionKey()));
+  } catch {
+    session = null;
+  }
+  if (session?.access_token && session.refresh_token) {
+    try {
+      await loadAccount();
+    } catch {
+      if (session) showSignIn("Could not check your account. Sign in again to continue.");
+    }
+  } else {
+    showSignIn();
+  }
+}
+
+initialize();
