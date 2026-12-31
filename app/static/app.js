@@ -36,7 +36,7 @@ themeToggle.addEventListener("click", () => {
 const form = document.querySelector("#capture-form");
 const urlInput = document.querySelector("#video-url");
 const saveButton = document.querySelector("#save-button");
-const imageInput = document.querySelector("#image-file");
+const fileInput = document.querySelector("#upload-file");
 const uploadButton = document.querySelector("#upload-button");
 const formError = document.querySelector("#form-error");
 const list = document.querySelector("#items");
@@ -96,7 +96,7 @@ function renderList() {
   if (state === previousList) return;
   previousList = state;
   inboxMessage.hidden = items.length > 0;
-  inboxMessage.textContent = "No saved items yet. Save a video link or upload an image to get started.";
+  inboxMessage.textContent = "No saved items yet. Save a video link or upload an image or PDF to get started.";
   count.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
   list.replaceChildren(...items.map((item) => {
     const row = element("li");
@@ -148,10 +148,25 @@ function renderDetail() {
   header.append(badge(item.status));
   const body = element("div", "details-body");
   const isImage = item.item_type === "image";
-  body.append(element("h3", "", item.title || item.original_filename || "Video link"), itemSource(item));
+  const isPdf = item.item_type === "pdf";
+  body.append(element("h3", "", item.title || item.original_filename || "Video link"));
+  if (isPdf) {
+    const source = element("div", "pdf-source");
+    source.append(element("span", "item-type", types.pdf), itemSource(item));
+    const link = element("a", "", "Open PDF");
+    link.href = `/api/items/${item.id}/file`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    source.append(link);
+    body.append(source);
+  } else {
+    body.append(itemSource(item));
+  }
   if (item.error_reason) body.append(element("p", "notice", item.error_reason));
   if (item.status === "processing") {
-    body.append(element("p", "hint", isImage ? "Extracting text from the image…" : "Extracting video text…"));
+    const message = isPdf ? "Extracting text from the PDF…"
+      : isImage ? "Extracting text from the image…" : "Extracting video text…";
+    body.append(element("p", "hint", message));
   }
   const error = element("p", "notice");
   error.setAttribute("role", "alert");
@@ -170,10 +185,12 @@ function renderDetail() {
   });
   actions.append(remove);
   body.append(actions, error);
-  if (isImage) {
-    body.append(imagePreview(item),
-      extractedSection("Summary", item.summary, "No description available."),
-      extractedSection("Extracted text", item.extracted_text, "No extracted text available.", "Extracted from the image."));
+  if (isImage || isPdf) {
+    if (isImage) body.append(imagePreview(item));
+    body.append(
+      extractedSection("Summary", item.summary, isPdf ? "No summary available." : "No description available."),
+      extractedSection("Extracted text", item.extracted_text, "No extracted text available.",
+        isPdf ? "Extracted from the PDF." : "Extracted from the image."));
     if (item.uncertain_notes) {
       const notes = extractedSection("Uncertain text", item.uncertain_notes);
       notes.classList.add("uncertain");
@@ -264,10 +281,10 @@ form.addEventListener("submit", (event) => {
   }, () => form.reset());
 });
 
-uploadButton.addEventListener("click", () => imageInput.click());
-imageInput.addEventListener("change", () => {
-  const file = imageInput.files[0];
-  imageInput.value = "";
+uploadButton.addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", () => {
+  const file = fileInput.files[0];
+  fileInput.value = "";
   if (!file) return;
   const data = new FormData();
   data.append("file", file);

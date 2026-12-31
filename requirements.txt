@@ -3,4 +3,5 @@ python-multipart>=0.0.20,<1
 uvicorn>=0.34,<1
 yt-dlp>=2025.6.30,<2027
 httpx>=0.28,<1
+pypdf>=6,<7
 pytest>=8,<10

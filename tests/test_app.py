@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 import socket
 import sqlite3
@@ -7,9 +8,12 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pypdf import PdfWriter
+from pypdf.errors import DependencyError
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from yt_dlp.utils import DownloadError
 
-from app import db, extractor, main, vision
+from app import db, extractor, main, pdf, vision
 from app.extractor import Extraction, ExtractionError
 
 
@@ -340,6 +344,203 @@ def test_image_file_endpoint_rejects_video_missing_file_and_paths_outside_storag
         assert client.get(f"{path}/file").status_code == 404
         assert client.delete(path).status_code == 204
     assert outside.read_bytes() == PNG
+
+
+def make_pdf(*pages, title=None, password=None):
+    writer = PdfWriter()
+    if title is not None:
+        writer.add_metadata({"/Title": title})
+    for text in pages:
+        page = writer.add_blank_page(width=612, height=792)
+        if text:
+            font = DictionaryObject({
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            })
+            page[NameObject("/Resources")] = DictionaryObject({
+                NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+            })
+            content = DecodedStreamObject()
+            content.set_data(f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("ascii"))
+            page.replace_contents(content)
+    if password is not None:
+        writer.encrypt(password)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def test_upload_extract_summarize_and_serve_pdf(client, monkeypatch, tmp_path):
+    second_page = "Project steps. " * 600
+    document = make_pdf("Project overview.", second_page, title="Project guide")
+    expected_text = f"[Page 1]\nProject overview.\n\n[Page 2]\n{second_page.strip()}"
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.delenv("GROQ_TEXT_MODEL", raising=False)
+    post_calls = []
+
+    def post(url, *, headers, json, timeout):
+        post_calls.append(url)
+        assert url == vision.GROQ_VISION_URL
+        assert headers["Authorization"] == "Bearer test-key"
+        assert json["model"] == "openai/gpt-oss-20b"
+        assert json["max_completion_tokens"] == 400
+        assert json["reasoning_effort"] == "low"
+        assert json["messages"][-1] == {"role": "user", "content": expected_text[:8000]}
+        return httpx.Response(
+            200, request=httpx.Request("POST", url),
+            json={"choices": [{"message": {"content": " A guide to the project. "}}]},
+        )
+
+    monkeypatch.setattr(pdf.httpx, "post", post)
+    response = client.post("/api/items/upload", files={"file": ("source.PDF", document, "application/octet-stream")})
+    assert response.status_code == 201
+    item = response.json()
+    assert (item["item_type"], item["status"], item["original_filename"]) == ("pdf", "processing", "source.PDF")
+    assert item["file_path"].endswith(".pdf") and item["file_path"] != "source.PDF"
+    assert (tmp_path / "uploads" / item["file_path"]).read_bytes() == document
+
+    path = f'/api/items/{item["id"]}'
+    saved, = client.get("/api/items").json()
+    assert client.get(path).json() == saved
+    assert saved["status"] == "ready"
+    assert saved["title"] == "Project guide"
+    assert saved["extracted_text"] == expected_text
+    assert saved["summary"] == "A guide to the project."
+    assert saved["uncertain_notes"] is None
+    assert len(post_calls) == 1
+    assert client.post(f"{path}/retry").status_code == 409
+
+    file_response = client.get(f"{path}/file")
+    assert file_response.status_code == 200
+    assert file_response.headers["content-type"] == "application/pdf"
+    assert file_response.headers["content-disposition"] == 'inline; filename="source.PDF"'
+    assert file_response.headers["x-content-type-options"] == "nosniff"
+    assert file_response.content == document
+
+
+@pytest.mark.parametrize("api_key", [None, "", "  "])
+def test_pdf_without_key_uses_local_summary_and_notes_empty_pages(client, monkeypatch, api_key):
+    if api_key is None:
+        monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("GROQ_API_KEY", api_key)
+
+    def no_request(*args, **kwargs):
+        pytest.fail("No Groq request should be made without a key")
+
+    monkeypatch.setattr(pdf.httpx, "post", no_request)
+    document = make_pdf(None, "The first readable page.", None, "The next readable page.")
+    response = client.post("/api/items/upload", files={"file": ("source.pdf", document)})
+    assert response.status_code == 201
+    saved, = client.get("/api/items").json()
+    assert saved["status"] == "ready"
+    assert saved["title"] == "source.pdf"
+    assert saved["summary"] == "The first readable page."
+    assert saved["extracted_text"] == (
+        "[Page 1]\n\n[Page 2]\nThe first readable page.\n\n[Page 3]\n\n[Page 4]\nThe next readable page."
+    )
+    assert saved["uncertain_notes"] == "No extractable text on page(s): 1, 3."
+
+
+@pytest.mark.parametrize("response_kind", ["rate limit", "timeout", "bad json", "empty content"])
+def test_pdf_groq_failure_uses_local_summary(monkeypatch, response_kind):
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setenv("GROQ_TEXT_MODEL", "test-model")
+
+    def post(url, *, headers, json, timeout):
+        assert json["model"] == "test-model"
+        assert "reasoning_effort" not in json
+        request = httpx.Request("POST", url)
+        if response_kind == "rate limit":
+            return httpx.Response(429, request=request)
+        if response_kind == "timeout":
+            raise httpx.ReadTimeout("request timed out", request=request)
+        if response_kind == "bad json":
+            return httpx.Response(200, request=request, text="not JSON")
+        return httpx.Response(200, request=request, json={"choices": [{"message": {"content": " "}}]})
+
+    monkeypatch.setattr(pdf.httpx, "post", post)
+    extracted = pdf.extract_pdf(make_pdf("Local excerpt."))
+    assert extracted.summary == "Local excerpt."
+    assert extracted.extracted_text == "[Page 1]\nLocal excerpt."
+
+
+def test_pdf_with_empty_password_can_be_extracted():
+    assert pdf.extract_pdf(make_pdf("Unlocked text.", password=""), api_key="").summary == "Unlocked text."
+
+
+def test_pdf_with_unsupported_encryption_fails_cleanly(monkeypatch):
+    def read_unavailable_encryption(*args):
+        raise DependencyError
+
+    monkeypatch.setattr(pdf, "PdfReader", read_unavailable_encryption)
+    with pytest.raises(ExtractionError, match="unsupported encryption"):
+        pdf.extract_pdf(make_pdf("Encrypted text.", password=""))
+
+
+@pytest.mark.parametrize(("document", "reason"), [
+    (PNG, "does not match its PDF extension"),
+    (b"%PDF-1.7\nnot a PDF", "could not be read"),
+    (make_pdf("Secret text.", password="password"), "password-protected"),
+    (make_pdf(None), "No extractable text"),
+])
+def test_unreadable_pdf_stays_visible(client, document, reason):
+    response = client.post("/api/items/upload", files={"file": ("unreadable.pdf", document)})
+    assert response.status_code == 201
+    saved, = client.get("/api/items").json()
+    assert saved["status"] == "failed"
+    assert saved["original_filename"] == "unreadable.pdf"
+    assert reason in saved["error_reason"]
+    assert saved["summary"] is None and saved["extracted_text"] is None
+    if document == PNG:
+        assert client.get(f'/api/items/{saved["id"]}/file').status_code == 404
+
+
+@pytest.mark.parametrize(("document", "reason"), [
+    (b"", "empty"),
+    (b"0" * (pdf.MAX_PDF_BYTES + 1), "10 MB"),
+])
+def test_pdf_upload_rejects_empty_or_oversized_files(client, tmp_path, document, reason):
+    response = client.post("/api/items/upload", files={"file": ("source.pdf", document)})
+    assert response.status_code == 422
+    assert reason in response.json()["detail"]
+    assert client.get("/api/items").json() == []
+    assert not (tmp_path / "uploads").exists()
+
+
+def test_failed_pdf_can_be_retried_and_deleted(client, monkeypatch, tmp_path):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    response = client.post("/api/items/upload", files={"file": ("source.pdf", b"not a PDF")})
+    assert response.status_code == 201
+    item = response.json()
+    disk_path = tmp_path / "uploads" / item["file_path"]
+    path = f'/api/items/{item["id"]}'
+    assert client.get(path).json()["status"] == "failed"
+
+    disk_path.write_bytes(make_pdf("Recovered text."))
+    retry = client.post(f"{path}/retry")
+    assert retry.status_code == 200 and retry.json()["status"] == "processing"
+    saved = client.get(path).json()
+    assert saved["status"] == "ready" and saved["error_reason"] is None
+    assert saved["extracted_text"] == "[Page 1]\nRecovered text."
+
+    with db.connect() as connection:
+        connection.execute("""
+            CREATE TRIGGER prevent_pdf_delete BEFORE DELETE ON items
+            BEGIN SELECT RAISE(ABORT, 'PDF delete rejected'); END;
+        """)
+    with pytest.raises(sqlite3.IntegrityError, match="PDF delete rejected"):
+        client.delete(path)
+    assert client.get(path).status_code == 200
+    assert disk_path.is_file()
+
+    with db.connect() as connection:
+        connection.execute("DROP TRIGGER prevent_pdf_delete")
+    assert client.delete(path).status_code == 204
+    assert not disk_path.exists()
+    assert client.get(f"{path}/file").status_code == 404
+    assert client.get("/api/items").json() == []
 
 
 def groq_response(result, *, fenced=False):
