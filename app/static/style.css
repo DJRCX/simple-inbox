@@ -68,7 +68,10 @@ button, input { font: inherit; }
 :focus-visible { outline: 2px solid var(--ag-border-focus); outline-offset: 2px; }
 
 .wrap { width: min(72rem, calc(100% - 3rem)); margin-inline: auto; }
-.masthead { border-bottom: 1px solid var(--ag-border-default); }
+.masthead {
+  padding-top: env(safe-area-inset-top, 0px);
+  border-bottom: 1px solid var(--ag-border-default);
+}
 .chrome {
   display: flex;
   align-items: center;

@@ -1,5 +1,8 @@
 {
   "appId": "com.simpleinbox.app",
   "appName": "Simple Inbox",
-  "webDir": "www"
+  "webDir": "www",
+  "android": {
+    "adjustMarginsForEdgeToEdge": "auto"
+  }
 }
