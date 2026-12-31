@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 from types import SimpleNamespace
 
 import httpx
@@ -37,7 +38,7 @@ def remote(monkeypatch, tmp_path, request):
     monkeypatch.delenv("SUPABASE_STORAGE_BUCKET", raising=False)
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "unused.sqlite"))
     monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "unused"))
-    rows, objects, requests = {}, {}, []
+    rows, objects, requests, tokens = {}, {}, [], {}
     errors = {}
 
     def handle(request):
@@ -58,6 +59,30 @@ def remote(monkeypatch, tmp_path, request):
             assert "authorization" not in request.headers
         else:
             assert request.headers["authorization"] == "Bearer server-key"
+        if path == "/rest/v1/api_tokens":
+            params = request.url.params
+            if request.method == "POST":
+                record = json.loads(request.content)
+                assert record["user_id"] in (USER_A, USER_B)
+                tokens[record["id"]] = {"created_at": "2026-01-01T12:00:00Z", "last_used_at": None, **record}
+                matches = [tokens[record["id"]]]
+            elif request.method == "PATCH":
+                assert set(params) == {"token_hash", "select"}
+                matches = [row for row in tokens.values() if params["token_hash"] == f"eq.{row['token_hash']}"]
+                for row in matches:
+                    row.update(json.loads(request.content))
+            else:
+                assert params["user_id"] in (f"eq.{USER_A}", f"eq.{USER_B}")
+                matches = [row for row in tokens.values() if all(
+                    params.get(field, f"eq.{row[field]}") == f"eq.{row[field]}"
+                    for field in ("user_id", "id")
+                )]
+                if request.method == "DELETE":
+                    for row in matches:
+                        del tokens[row["id"]]
+            return httpx.Response(200, json=[
+                {field: row[field] for field in params["select"].split(",")} for row in matches
+            ])
         if path == "/rest/v1/items":
             params = request.url.params
             if request.method == "PATCH" and "id" not in params:
@@ -84,6 +109,8 @@ def remote(monkeypatch, tmp_path, request):
             if request.method == "DELETE":
                 for row in matches:
                     del rows[row["id"]]
+            if "limit" in params:
+                matches = sorted(matches, key=lambda row: row["id"], reverse=True)[:int(params["limit"])]
             return httpx.Response(200, json=matches)
         prefix = "/storage/v1/object/simple-inbox/"
         assert path.startswith(prefix), path
@@ -100,7 +127,7 @@ def remote(monkeypatch, tmp_path, request):
 
     with httpx.Client(transport=httpx.MockTransport(handle)) as upstream:
         monkeypatch.setattr(httpx, "request", upstream.request)
-        yield SimpleNamespace(rows=rows, objects=objects, requests=requests, errors=errors, path=tmp_path)
+        yield SimpleNamespace(rows=rows, objects=objects, requests=requests, errors=errors, path=tmp_path, tokens=tokens)
 
 
 @pytest.mark.parametrize("url", [None, "  "])
@@ -212,6 +239,10 @@ def test_all_private_routes_reject_unauthenticated_requests(remote, authorizatio
             ("GET", "/api/items/1/file", {}),
             ("POST", "/api/items/1/retry", {}),
             ("DELETE", "/api/items/1", {}),
+            ("GET", "/api/tokens", {}),
+            ("POST", "/api/tokens", {"json": {"name": "Client"}}),
+            ("DELETE", f"/api/tokens/{USER_A}", {}),
+            ("POST", "/mcp", {"json": {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}}),
         ):
             response = client.request(method, path, headers=headers, **kwargs)
             assert response.status_code == 401, (method, path, response.text)
@@ -239,6 +270,72 @@ def test_user_isolation_and_search_filters(remote):
         assert params["search_vector"] == "plfts(english).Meeting notes"
         assert params["item_type"] == "eq.pdf"
         assert params["order"] == "id.desc"
+
+
+@pytest.mark.parametrize("remote", ["legacy", "modern"], indirect=True)
+def test_remote_api_tokens_and_mcp_tools(remote):
+    upload = f"{USER_A}/{'a' * 32}.pdf"
+    source = {
+        "url": "", "original_filename": "Meeting.pdf", "summary": "Minutes", "caption": "Caption",
+        "transcript": "Transcript", "extracted_text": "Notes", "screen_text": "Heading",
+        "uncertain_notes": "Page 1",
+    }
+    remote.rows.update({
+        1: {"id": 1, "user_id": USER_A, "item_type": "pdf", "status": "ready", "file_path": upload, **source},
+        2: {"id": 2, "user_id": USER_B, "item_type": "video", "status": "ready",
+            "url": "https://example.org/private", "file_path": None},
+        3: {"id": 3, "user_id": USER_A, "item_type": "video", "status": "ready",
+            "url": "https://example.org/own", "file_path": None},
+    })
+    remote.objects[upload] = b"PDF"
+    with TestClient(main.app) as client:
+        def rpc(method, params=None, headers=AUTH_A):
+            return client.post("/mcp", headers=headers, json={
+                "jsonrpc": "2.0", "id": 1, "method": method, "params": params or {},
+            })
+
+        def tool(name, headers, **arguments):
+            response = rpc("tools/call", {"name": name, "arguments": arguments}, headers)
+            assert response.status_code == 200
+            result = response.json()["result"]
+            return result if result.get("isError") else json.loads(result["content"][0]["text"])
+
+        assert rpc("initialize").status_code == 200
+        assert rpc("initialize", headers={}).status_code == 401
+        assert rpc("initialize", headers={"Authorization": "Bearer si_not_found"}).status_code == 401
+        assert client.get("/api/tokens", headers=AUTH_A).json() == []
+        response = client.post("/api/tokens", headers=AUTH_A, json={"name": "My AI client"})
+        assert response.status_code == 201
+        metadata = response.json()
+        token = metadata.pop("token")
+        token_id = metadata["id"]
+        bearer = {"Authorization": f"Bearer {token}"}
+        assert remote.tokens[token_id] == {
+            **metadata, "user_id": USER_A, "token_hash": sha256(token.encode()).hexdigest(),
+        }
+        assert client.get("/api/tokens", headers=AUTH_A).json() == [metadata]
+        assert client.get("/api/tokens", headers=AUTH_B).json() == []
+        assert client.get("/api/tokens", headers=bearer).status_code == 401
+        assert client.delete(f"/api/tokens/{token_id}", headers=AUTH_B).status_code == 404
+
+        recent = tool("list_recent_items", bearer, limit=1)["items"]
+        assert [item["id"] for item in recent] == [3]
+        assert recent[0]["url"] == remote.rows[3]["url"]
+        search = tool("search_inbox", bearer, query="Minutes", item_type="pdf", limit=2)["items"]
+        assert remote.requests[-1].url.params["search_vector"] == "plfts(english).Minutes"
+        assert [item["id"] for item in search] == [1]
+        assert {key: search[0][key] for key in source} == source
+        assert "user_id" not in search[0] and "file_path" not in search[0]
+        assert tool("search_inbox", AUTH_B, query="Minutes", item_type="pdf") == {"items": []}
+        assert tool("get_item", bearer, item_id=1)["item"]["original_filename"] == source["original_filename"]
+        assert tool("get_item", bearer, item_id=2)["isError"]
+        assert tool("delete_item", bearer, item_id=2)["isError"]
+        assert tool("delete_item", bearer, item_id=1) == {"deleted": True, "item_id": 1}
+        assert upload not in remote.objects and set(remote.rows) == {2, 3}
+        assert client.get("/api/tokens", headers=AUTH_A).json()[0]["last_used_at"]
+        assert client.delete(f"/api/tokens/{token_id}", headers=AUTH_A).status_code == 204
+        assert rpc("ping", headers=bearer).status_code == 401
+        assert rpc("ping").status_code == 200
 
 
 @pytest.mark.parametrize(("filename", "mime", "data", "extractor"), [

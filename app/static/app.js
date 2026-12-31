@@ -60,6 +60,22 @@ const authMessage = document.querySelector("#auth-message");
 const account = document.querySelector("#account");
 const accountEmail = document.querySelector("#account-email");
 const signOut = document.querySelector("#sign-out");
+const connectAI = document.querySelector("#connect-ai");
+const connectDialog = document.querySelector("#connect-dialog");
+const tokenForm = document.querySelector("#token-form");
+const tokenName = document.querySelector("#token-name");
+const createToken = document.querySelector("#create-token");
+const newToken = document.querySelector("#new-token");
+const tokenValue = document.querySelector("#token-value");
+const tokenList = document.querySelector("#token-list");
+const tokenListStatus = document.querySelector("#token-list-status");
+const connectHelp = document.querySelector("#connect-help");
+const connectStatus = document.querySelector("#connect-status");
+const connectError = document.querySelector("#connect-error");
+const clientTabs = Array.from(document.querySelectorAll("#client-tabs [role=tab]"));
+const clientConfig = document.querySelector("#client-config");
+const clientInstructions = document.querySelector("#client-instructions");
+const clientSnippet = document.querySelector("#client-snippet");
 const labels = { processing: "Processing", ready: "Ready", failed: "Failed" };
 const types = { video: "Video", image: "Image", pdf: "PDF" };
 let items = [];
@@ -77,6 +93,8 @@ let sessionGeneration = 0;
 let refreshSession;
 let signingUp = false;
 let detailObjectURL;
+let dialogGeneration = 0;
+let issuedToken;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -125,6 +143,7 @@ function updateAuthNotice(node, message = "") {
 function showInbox(user) {
   authView.hidden = true;
   inboxView.hidden = false;
+  connectAI.hidden = false;
   account.hidden = !user;
   accountEmail.textContent = user?.email || "";
   refresh();
@@ -139,7 +158,8 @@ function showSignIn(message) {
   clearDetailObjectURL();
   items = [];
   previousDetail = previousList = undefined;
-  inboxView.hidden = account.hidden = true;
+  inboxView.hidden = account.hidden = connectAI.hidden = true;
+  if (connectDialog.open) connectDialog.close();
   accountEmail.textContent = "";
   list.replaceChildren();
   detail.replaceChildren();
@@ -215,6 +235,198 @@ async function request(path, options) {
     throw new Error(typeof result.detail === "string" ? result.detail : "The request failed. Try again.");
   }
   return result;
+}
+
+async function tokenRequest(path = "", options) {
+  const response = await authenticatedFetch(`/api/tokens${path}`, options);
+  if (response.status === 204) return null;
+  const result = await response.json();
+  if (!response.ok) {
+    throw new Error(typeof result.detail === "string" ? result.detail : "Check the token name and try again.");
+  }
+  return result;
+}
+
+function renderClientConfig(tab = clientTabs.find((button) => button.tabIndex === 0)) {
+  for (const button of clientTabs) {
+    const selected = button === tab;
+    button.setAttribute("aria-selected", selected);
+    button.tabIndex = selected ? 0 : -1;
+  }
+  clientConfig.setAttribute("aria-labelledby", tab.id);
+  const url = `${window.location.origin}/mcp`;
+  const token = issuedToken?.token || (authConfig.mode === "supabase" ? "YOUR_API_TOKEN" : null);
+  const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
+  const headerFlag = headers ? ` --header "Authorization: ${headers.Authorization}"` : "";
+  const json = (value) => JSON.stringify(value, null, 2);
+  const vscode = {
+    servers: { "simple-inbox": {
+      type: "http", url,
+      headers: token ? { Authorization: "Bearer ${input:simple-inbox-token}" } : undefined,
+    } },
+    inputs: token ? [{
+      type: "promptString", id: "simple-inbox-token", description: "Simple Inbox API token", password: true,
+    }] : undefined,
+  };
+  const clients = {
+    "client-claude": ["Run this command in your terminal.",
+      `claude mcp add --transport http simple-inbox "${url}"${headerFlag}`],
+    "client-vscode": ["Add this entry to .vscode/mcp.json.", json(vscode)],
+    "client-antigravity": ["Add this entry in Manage MCP Servers → View raw config.",
+      json({ mcpServers: { "simple-inbox": { serverUrl: url, headers } } })],
+    "client-grok": ["Run this command in your terminal.",
+      `grok mcp add --transport http simple-inbox "${url}"${headerFlag}`],
+  };
+  connectHelp.textContent = tab.id === "client-vscode" && token
+    ? "Enter your API token when VS Code prompts you. It is not included in the configuration."
+    : issuedToken
+    ? "This configuration contains your new token. Keep it private."
+    : token ? "Create a token above or replace YOUR_API_TOKEN with an existing token."
+      : "A token is optional when running Simple Inbox locally.";
+  [clientInstructions.textContent, clientSnippet.textContent] = clients[tab.id];
+}
+
+function showIssuedToken(token) {
+  issuedToken = token;
+  tokenValue.textContent = token?.token || "";
+  newToken.hidden = !token;
+  if (connectDialog.open) renderClientConfig();
+}
+
+function isCurrentDialog(generation) {
+  return connectDialog.open && generation === dialogGeneration;
+}
+
+function setTokenBusy(busy) {
+  createToken.disabled = busy;
+  for (const button of tokenList.querySelectorAll("button")) button.disabled = busy;
+}
+
+function renderTokens(tokens, generation) {
+  tokenListStatus.textContent = tokens.length ? "" : "No API tokens yet.";
+  tokenList.replaceChildren(...tokens.map((token) => {
+    const row = element("li", "token-row");
+    const description = element("div");
+    const lastUsed = token.last_used_at ? new Date(token.last_used_at).toLocaleString() : "Not used yet";
+    description.append(element("strong", "", token.name), element("div", "hint", `${token.prefix}… · ${lastUsed}`));
+    const revoke = element("button", "danger", "Revoke");
+    revoke.type = "button";
+    revoke.disabled = createToken.disabled;
+    revoke.setAttribute("aria-label", `Revoke ${token.name}`);
+    revoke.addEventListener("click", async () => {
+      setTokenBusy(true);
+      updateAuthNotice(connectError);
+      try {
+        await tokenRequest(`/${token.id}`, { method: "DELETE" });
+        if (!isCurrentDialog(generation)) return;
+        if (issuedToken?.id === token.id) showIssuedToken();
+        row.remove();
+        if (!tokenList.children.length) tokenListStatus.textContent = "No API tokens yet.";
+        tokenName.focus();
+        connectStatus.textContent = "Token revoked.";
+      } catch (error) {
+        if (isCurrentDialog(generation)) updateAuthNotice(connectError, error.message);
+      } finally {
+        if (isCurrentDialog(generation)) setTokenBusy(false);
+      }
+    });
+    row.append(description, revoke);
+    return row;
+  }));
+}
+
+async function loadTokens(generation) {
+  tokenListStatus.textContent = "Loading API tokens…";
+  try {
+    const tokens = await tokenRequest();
+    if (isCurrentDialog(generation)) renderTokens(tokens, generation);
+  } catch (error) {
+    if (!isCurrentDialog(generation)) return;
+    tokenListStatus.textContent = "";
+    updateAuthNotice(connectError, error.message);
+  }
+}
+
+connectAI.addEventListener("click", async () => {
+  const generation = ++dialogGeneration;
+  tokenForm.reset();
+  tokenList.replaceChildren();
+  connectStatus.textContent = "";
+  updateAuthNotice(connectError);
+  showIssuedToken();
+  renderClientConfig(clientTabs[0]);
+  connectDialog.showModal();
+  setTokenBusy(true);
+  await loadTokens(generation);
+  if (isCurrentDialog(generation)) setTokenBusy(false);
+});
+
+connectDialog.addEventListener("close", () => {
+  if (connectDialog.open) return;
+  showIssuedToken();
+  clientSnippet.textContent = "";
+});
+
+tokenForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const generation = dialogGeneration;
+  if (createToken.disabled) return;
+  updateAuthNotice(connectError);
+  const name = tokenName.value.trim();
+  if (!name) {
+    updateAuthNotice(connectError, "Enter a token name.");
+    tokenName.focus();
+    return;
+  }
+  setTokenBusy(true);
+  try {
+    const token = await tokenRequest("", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+    });
+    if (!isCurrentDialog(generation)) return;
+    tokenForm.reset();
+    showIssuedToken(token);
+    connectStatus.textContent = "Token created.";
+    document.querySelector("#copy-token").focus();
+    await loadTokens(generation);
+  } catch (error) {
+    if (isCurrentDialog(generation)) updateAuthNotice(connectError, error.message);
+  } finally {
+    if (isCurrentDialog(generation)) setTokenBusy(false);
+  }
+});
+
+for (const tab of clientTabs) {
+  tab.addEventListener("click", () => renderClientConfig(tab));
+  tab.addEventListener("keydown", (event) => {
+    const index = clientTabs.indexOf(tab);
+    const navigation = {
+      ArrowLeft: (index + clientTabs.length - 1) % clientTabs.length,
+      ArrowRight: (index + 1) % clientTabs.length,
+      Home: 0,
+      End: clientTabs.length - 1,
+    };
+    const next = navigation[event.key];
+    if (!Number.isInteger(next)) return;
+    event.preventDefault();
+    renderClientConfig(clientTabs[next]);
+    clientTabs[next].focus();
+  });
+}
+
+for (const [button, source, label] of [
+  ["#copy-token", tokenValue, "Token"], ["#copy-config", clientSnippet, "Configuration"],
+]) {
+  document.querySelector(button).addEventListener("click", async () => {
+    const generation = dialogGeneration;
+    updateAuthNotice(connectError);
+    try {
+      await navigator.clipboard.writeText(source.textContent);
+      if (isCurrentDialog(generation)) connectStatus.textContent = `${label} copied.`;
+    } catch {
+      if (isCurrentDialog(generation)) updateAuthNotice(connectError, "Could not copy. Select and copy the text manually.");
+    }
+  });
 }
 
 function selectedId() {
