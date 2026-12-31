@@ -31,8 +31,8 @@
   </header>
   <main class="wrap">
     <section class="capture" aria-labelledby="heading">
-      <h1 id="heading">Save a video link</h1>
-      <p>Keep the original link, description, and transcript in one place.</p>
+      <h1 id="heading">Save a video or screenshot</h1>
+      <p>Keep the original source and extracted text in one place.</p>
       <form id="capture-form">
         <label class="sr-only" for="video-url">Public video URL</label>
         <div class="capture-controls">
@@ -42,6 +42,11 @@
             </svg>
             <input id="video-url" name="url" type="url" placeholder="https://…" maxlength="4096" required>
             <button id="save-button" class="primary" type="submit">Save link</button>
+          </div>
+          <div class="image-capture">
+            <input id="image-file" type="file" accept=".png,.jpg,.jpeg,.webp" hidden>
+            <button id="upload-button" type="button" aria-describedby="image-formats">Upload image</button>
+            <span id="image-formats" class="hint">PNG, JPG, or WebP · up to 10 MB</span>
           </div>
         </div>
         <p id="form-error" class="notice" role="alert" hidden></p>
@@ -58,7 +63,7 @@
       </section>
       <section id="detail" class="panel canvas" aria-labelledby="detail-heading" tabindex="-1">
         <div class="panel-header"><h2 id="detail-heading">Saved item</h2></div>
-        <p class="placeholder">Select a video in your inbox to see its source and extracted text.</p>
+        <p class="placeholder">Select an item in your inbox to see its source and extracted text.</p>
       </section>
     </div>
   </main>

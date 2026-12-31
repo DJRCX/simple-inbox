@@ -36,12 +36,15 @@ themeToggle.addEventListener("click", () => {
 const form = document.querySelector("#capture-form");
 const urlInput = document.querySelector("#video-url");
 const saveButton = document.querySelector("#save-button");
+const imageInput = document.querySelector("#image-file");
+const uploadButton = document.querySelector("#upload-button");
 const formError = document.querySelector("#form-error");
 const list = document.querySelector("#items");
 const count = document.querySelector("#count");
 const inboxMessage = document.querySelector("#inbox-message");
 const detail = document.querySelector("#detail");
 const labels = { processing: "Processing", ready: "Ready", failed: "Failed" };
+const types = { video: "Video", image: "Image", pdf: "PDF" };
 let items = [];
 let previousList;
 let previousDetail;
@@ -67,6 +70,12 @@ function sourceLink(url) {
   return link;
 }
 
+function itemSource(item) {
+  return item.item_type === "video"
+    ? sourceLink(item.url)
+    : element("span", "source filename", item.original_filename);
+}
+
 async function request(path, options) {
   const response = await fetch(`/api/items${path}`, options);
   if (response.status === 204) return null;
@@ -87,16 +96,18 @@ function renderList() {
   if (state === previousList) return;
   previousList = state;
   inboxMessage.hidden = items.length > 0;
-  inboxMessage.textContent = "No saved items yet. Save a public video link to get started.";
+  inboxMessage.textContent = "No saved items yet. Save a video link or upload an image to get started.";
   count.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
   list.replaceChildren(...items.map((item) => {
     const row = element("li");
     const top = element("div", "item-top");
-    const title = element("a", "item-title", item.title || item.url);
+    const title = element("a", "item-title", item.title || item.original_filename || item.url);
     title.href = `#item-${item.id}`;
     if (item.id === id) title.setAttribute("aria-current", "true");
     top.append(title, badge(item.status));
-    row.append(top, sourceLink(item.url));
+    const source = element("div");
+    source.append(element("span", "item-type", types[item.item_type]), itemSource(item));
+    row.append(top, source);
     if (item.error_reason) row.append(element("p", "notice preview", item.error_reason));
     return row;
   }));
@@ -108,6 +119,14 @@ function extractedSection(title, text, emptyText, hint) {
   if (hint) section.append(element("p", "hint", hint));
   section.append(element("p", text ? "extracted" : "hint", text || emptyText));
   return section;
+}
+
+function imagePreview(item) {
+  const preview = element("img", "image-preview");
+  preview.alt = `Original image: ${item.original_filename}`;
+  preview.addEventListener("error", () => { preview.hidden = true; });
+  preview.src = `/api/items/${item.id}/file`;
+  return preview;
 }
 
 function renderDetail() {
@@ -123,14 +142,17 @@ function renderDetail() {
   if (!item) {
     detail.replaceChildren(header, element("p", "placeholder", id
       ? "This item is not in your inbox."
-      : "Select a video in your inbox to see its source and extracted text."));
+      : "Select an item in your inbox to see its source and extracted text."));
     return;
   }
   header.append(badge(item.status));
   const body = element("div", "details-body");
-  body.append(element("h3", "", item.title || "Video link"), sourceLink(item.url));
+  const isImage = item.item_type === "image";
+  body.append(element("h3", "", item.title || item.original_filename || "Video link"), itemSource(item));
   if (item.error_reason) body.append(element("p", "notice", item.error_reason));
-  if (item.status === "processing") body.append(element("p", "hint", "Extracting video text…"));
+  if (item.status === "processing") {
+    body.append(element("p", "hint", isImage ? "Extracting text from the image…" : "Extracting video text…"));
+  }
   const error = element("p", "notice");
   error.setAttribute("role", "alert");
   error.hidden = true;
@@ -147,15 +169,27 @@ function renderDetail() {
     }
   });
   actions.append(remove);
-  body.append(actions, error, extractedSection("Caption / description", item.caption,
-    "No description available.", "Extracted from the video source."), extractedSection(
-    "Transcript", item.transcript, "No transcript available.",
-    item.transcript_source === "auto_captions"
-      ? "Extracted from auto-generated captions, which may contain errors."
-      : item.transcript_source === "whisper"
-        ? "Transcribed automatically from the video audio and may contain errors."
-        : "Extracted from the video source.",
-  ));
+  body.append(actions, error);
+  if (isImage) {
+    body.append(imagePreview(item),
+      extractedSection("Summary", item.summary, "No description available."),
+      extractedSection("Extracted text", item.extracted_text, "No extracted text available.", "Extracted from the image."));
+    if (item.uncertain_notes) {
+      const notes = extractedSection("Uncertain text", item.uncertain_notes);
+      notes.classList.add("uncertain");
+      body.append(notes);
+    }
+  } else {
+    body.append(extractedSection("Caption / description", item.caption,
+      "No description available.", "Extracted from the video source."), extractedSection(
+      "Transcript", item.transcript, "No transcript available.",
+      item.transcript_source === "auto_captions"
+        ? "Extracted from auto-generated captions, which may contain errors."
+        : item.transcript_source === "whisper"
+          ? "Transcribed automatically from the video audio and may contain errors."
+          : "Extracted from the video source.",
+    ));
+  }
   detail.replaceChildren(header, body);
 }
 
@@ -203,26 +237,43 @@ async function performAction(button, error, path, method) {
   }
 }
 
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  saveButton.disabled = true;
+async function capture(path, options, onSaved) {
+  saveButton.disabled = uploadButton.disabled = true;
   formError.hidden = true;
   try {
-    const item = await request("", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: urlInput.value }),
-    });
-    form.reset();
+    const item = await request(path, options);
     items = [item, ...items.filter((entry) => entry.id !== item.id)];
+    onSaved(item);
     render();
     await refresh();
   } catch (err) {
     formError.textContent = err.message;
     formError.hidden = false;
   } finally {
-    saveButton.disabled = false;
+    saveButton.disabled = uploadButton.disabled = false;
   }
+}
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (saveButton.disabled) return;
+  capture("", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url: urlInput.value }),
+  }, () => form.reset());
+});
+
+uploadButton.addEventListener("click", () => imageInput.click());
+imageInput.addEventListener("change", () => {
+  const file = imageInput.files[0];
+  imageInput.value = "";
+  if (!file) return;
+  const data = new FormData();
+  data.append("file", file);
+  capture("/upload", { method: "POST", body: data }, (item) => {
+    location.hash = `item-${item.id}`;
+  });
 });
 
 window.addEventListener("hashchange", () => {
