@@ -706,6 +706,7 @@ def test_missing_transcript_preserves_metadata(metadata):
 
 def test_missing_transcript_enables_whisper_when_configured(metadata, monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(extractor, "sample_video_frames", lambda *_: None)
 
     def transcribe(url, key):
         assert (url, key) == (URL, "test-key")
@@ -737,6 +738,7 @@ def test_social_video_extraction(monkeypatch, url, kind):
     monkeypatch.setattr(extractor, "YoutubeDL", downloader)
     monkeypatch.setattr(extractor, "transcribe_audio", transcribe)
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(extractor, "sample_video_frames", lambda *_: None)
     monkeypatch.setattr(extractor.httpx, "post", lambda *_args, **_kwargs: httpx.Response(
         429, request=httpx.Request("POST", extractor.GROQ_CHAT_URL),
     ))
@@ -764,7 +766,7 @@ def test_sample_video_frames_builds_one_bounded_contact_sheet(monkeypatch, overs
         assert url == URL and download is True
         options = downloader.call_args.args[0]
         assert options["max_filesize"] == extractor.MAX_FRAME_VIDEO_BYTES
-        assert "[vcodec!=none]" in options["format"]
+        assert "[vcodec!=?none]" in options["format"]
         assert "[height<=480]" in options["format"]
         video = Path(options["outtmpl"] % {"ext": "mp4"})
         video.write_bytes(b"video")
@@ -807,6 +809,20 @@ def test_live_video_skips_frame_sampling(monkeypatch, live_info):
 
     assert extractor.read_video_screen_text(URL, {"vcodec": "h264", **live_info}, "test-key") == (None, None)
     sample.assert_not_called()
+
+
+@pytest.mark.parametrize("codec_info", [{}, {"vcodec": None}, {"vcodec": ""}])
+def test_progressive_mp4_with_unknown_video_codec_samples_frames(monkeypatch, codec_info):
+    monkeypatch.setattr(extractor.shutil, "which", lambda _: "/usr/bin/ffmpeg")
+    sample = MagicMock(return_value=b"one sheet")
+    monkeypatch.setattr(extractor, "sample_video_frames", sample)
+    ocr = MagicMock(return_value=("git status", None))
+    monkeypatch.setattr(vision, "extract_video_screen_text", ocr)
+    info = {"formats": [{"vcodec": "none"}, {"ext": "mp4", "acodec": "aac", **codec_info}], "duration": 20}
+
+    assert extractor.read_video_screen_text(URL, info, "test-key") == ("git status", None)
+    sample.assert_called_once_with(URL, "/usr/bin/ffmpeg", 20)
+    ocr.assert_called_once_with(b"one sheet", "test-key")
 
 
 @pytest.mark.parametrize("overrides", [False, True])

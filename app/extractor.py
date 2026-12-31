@@ -329,7 +329,7 @@ def sample_video_frames(url, ffmpeg, duration):
 
         filters = (
             f"[protocol~='^(https?|m3u8_native|http_dash_segments)$']"
-            f"[vcodec!=none][filesize<=?{MAX_FRAME_VIDEO_BYTES}][filesize_approx<=?{MAX_FRAME_VIDEO_BYTES}]"
+            f"[vcodec!=?none][filesize<=?{MAX_FRAME_VIDEO_BYTES}][filesize_approx<=?{MAX_FRAME_VIDEO_BYTES}]"
         )
         options = {
             **downloader_options(),
@@ -366,7 +366,7 @@ def read_video_screen_text(url, info, key):
         return None, None
     ffmpeg = shutil.which("ffmpeg")
     streams = info.get("formats") or [info]
-    if not ffmpeg or not any(stream.get("vcodec") not in (None, "", "none") for stream in streams):
+    if not ffmpeg or not any(stream.get("vcodec") != "none" for stream in streams):
         return None, None
     from .vision import extract_video_screen_text
 
