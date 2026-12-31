@@ -12,7 +12,7 @@ ItemType = Literal["video", "image", "pdf"]
 ItemID = Annotated[int, Path(ge=1, le=2**63 - 1, description="ID of the saved item.")]
 
 
-class AIItem(BaseModel):
+class AIItemSummary(BaseModel):
     id: int
     item_type: ItemType
     title: str | None
@@ -20,20 +20,23 @@ class AIItem(BaseModel):
     url: str | None
     original_filename: str | None
     summary: str | None
+    snippet: str | None
+    error_reason: str | None
+    created_at: str | None
+    updated_at: str | None
+
+
+class AIItem(AIItemSummary):
     caption: str | None
     transcript: str | None
     extracted_text: str | None
     screen_text: str | None
     uncertain_notes: str | None
     transcript_source: str | None
-    error_reason: str | None
-    created_at: str | None
-    updated_at: str | None
-    snippet: str | None
 
 
 class AIItems(BaseModel):
-    items: list[AIItem]
+    items: list[AIItemSummary]
 
 
 class DeletedItem(BaseModel):
@@ -81,7 +84,7 @@ def create_ai_router(get_inbox, delete_item):
         item_type: Annotated[ItemType | None, Query(description="Filter by item type.")] = None,
         limit: Annotated[int, Query(ge=1, le=100, description="Maximum results.")] = 10,
     ):
-        """Search or list saved inbox items."""
+        """Search or list saved item summaries. Use getItem to read the full text."""
         rows = inbox.list_items(q=q, item_type=item_type, limit=limit)
         return {"items": [item_payload(row) for row in rows]}
 

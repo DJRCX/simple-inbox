@@ -13,6 +13,10 @@ from app import db, main
 
 ITEMS = "/api/ai/items"
 SCHEMA = "/api/ai/openapi.json"
+SUMMARY_FIELDS = {
+    "id", "item_type", "title", "status", "url", "original_filename", "summary",
+    "snippet", "error_reason", "created_at", "updated_at",
+}
 
 
 def bearer(token):
@@ -59,6 +63,8 @@ def test_ai_read_search_and_delete(local):
     assert "budget" in search[0]["snippet"].lower()
     assert search[0]["original_filename"] == "Budget.png"
     assert "file_path" not in search[0]
+    assert set(search[0]) == SUMMARY_FIELDS
+    assert search[0]["summary"] == text["summary"]
     assert local.get(ITEMS, params={"q": "budget", "item_type": "pdf"}).json() == {"items": []}
 
     path = f"{ITEMS}/{image_id}"
@@ -147,6 +153,9 @@ def test_ai_openapi(local):
         )
         assert model in schema["components"]["schemas"]
     assert "file_path" not in schema["components"]["schemas"]["AIItem"]["properties"]
+    models = schema["components"]["schemas"]
+    assert models["AIItems"]["properties"]["items"]["items"]["$ref"] == "#/components/schemas/AIItemSummary"
+    assert set(models["AIItemSummary"]["properties"]) == SUMMARY_FIELDS
     headers = {"X-Forwarded-Proto": "https, http", "X-Forwarded-Host": "inbox.example, internal.example"}
     assert local.get(SCHEMA, headers=headers).json()["servers"] == [{"url": "https://inbox.example"}]
     assert local.get(SCHEMA, headers={"X-Forwarded-Host": "bad.example/wrong"}).json()["servers"] == [
