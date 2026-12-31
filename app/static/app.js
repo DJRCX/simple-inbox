@@ -42,6 +42,10 @@ const formError = document.querySelector("#form-error");
 const list = document.querySelector("#items");
 const count = document.querySelector("#count");
 const inboxMessage = document.querySelector("#inbox-message");
+const searchInput = document.querySelector("#inbox-query");
+const clearSearch = document.querySelector("#clear-search");
+const typeFilters = document.querySelectorAll(".type-filters button");
+const resetFilters = document.querySelector("#reset-filters");
 const detail = document.querySelector("#detail");
 const labels = { processing: "Processing", ready: "Ready", failed: "Failed" };
 const types = { video: "Video", image: "Image", pdf: "PDF" };
@@ -50,6 +54,10 @@ let previousList;
 let previousDetail;
 let pollTimer;
 let refreshGeneration = 0;
+let searchTimer;
+let searchQuery = "";
+let activeType = "";
+let filteredResults = false;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -92,11 +100,13 @@ function selectedId() {
 
 function renderList() {
   const id = selectedId();
-  const state = JSON.stringify([id, items]);
+  const state = JSON.stringify([id, filteredResults, items]);
   if (state === previousList) return;
   previousList = state;
   inboxMessage.hidden = items.length > 0;
-  inboxMessage.textContent = "No saved items yet. Save a video link or upload an image or PDF to get started.";
+  inboxMessage.textContent = filteredResults ? "No matching items."
+    : "No saved items yet. Save a video link or upload an image or PDF to get started.";
+  resetFilters.hidden = !(filteredResults && items.length === 0);
   count.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
   list.replaceChildren(...items.map((item) => {
     const row = element("li");
@@ -108,6 +118,7 @@ function renderList() {
     const source = element("div");
     source.append(element("span", "item-type", types[item.item_type]), itemSource(item));
     row.append(top, source);
+    if (item.snippet) row.append(element("p", "search-snippet preview", item.snippet));
     if (item.error_reason) row.append(element("p", "notice preview", item.error_reason));
     return row;
   }));
@@ -129,9 +140,8 @@ function imagePreview(item) {
   return preview;
 }
 
-function renderDetail() {
+function renderDetail(item) {
   const id = selectedId();
-  const item = items.find((entry) => entry.id === id);
   const state = JSON.stringify([id, item]);
   if (state === previousDetail) return;
   previousDetail = state;
@@ -213,29 +223,46 @@ function renderDetail() {
   detail.replaceChildren(header, body);
 }
 
-function render() {
+async function render() {
   renderList();
-  renderDetail();
+  const id = selectedId();
+  const item = items.find((entry) => entry.id === id);
+  if (item || !id || !filteredResults) {
+    renderDetail(item);
+    return;
+  }
+  const generation = refreshGeneration;
+  const selected = await request(`/${id}`).catch(() => null);
+  if (generation === refreshGeneration && id === selectedId()) renderDetail(selected);
 }
 
 async function refresh() {
+  clearTimeout(searchTimer);
   clearTimeout(pollTimer);
   const generation = ++refreshGeneration;
+  const params = new URLSearchParams();
+  if (searchQuery) params.set("q", searchQuery);
+  if (activeType) params.set("item_type", activeType);
+  const query = params.toString();
   try {
-    const result = await request("");
+    const result = await request(query ? `?${query}` : "");
     if (generation !== refreshGeneration) return;
     items = result;
+    filteredResults = Boolean(query);
     if (inboxMessage.dataset.error) previousList = undefined;
     delete inboxMessage.dataset.error;
     render();
     if (items.some((item) => item.status === "processing")) {
       pollTimer = setTimeout(refresh, 1800);
+    } else if (filteredResults) {
+      pollTimer = setTimeout(refresh, 4000);
     }
   } catch {
     if (generation !== refreshGeneration) return;
     inboxMessage.textContent = "Could not load the inbox. Trying again…";
     inboxMessage.dataset.error = "true";
     inboxMessage.hidden = false;
+    resetFilters.hidden = true;
     pollTimer = setTimeout(refresh, 4000);
   }
 }
@@ -262,7 +289,7 @@ async function capture(path, options, onSaved) {
   formError.hidden = true;
   try {
     const item = await request(path, options);
-    items = [item, ...items.filter((entry) => entry.id !== item.id)];
+    if (!filteredResults) items = [item, ...items.filter((entry) => entry.id !== item.id)];
     onSaved(item);
     render();
     await refresh();
@@ -273,6 +300,37 @@ async function capture(path, options, onSaved) {
     saveButton.disabled = uploadButton.disabled = false;
   }
 }
+
+function setType(type) {
+  activeType = type;
+  typeFilters.forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.itemType === activeType));
+  });
+}
+
+searchInput.addEventListener("input", () => {
+  searchQuery = searchInput.value.trim();
+  clearSearch.hidden = !searchInput.value;
+  ++refreshGeneration;
+  clearTimeout(pollTimer);
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(refresh, 180);
+});
+function resetSearch() {
+  searchInput.value = searchQuery = "";
+  searchInput.focus();
+  clearSearch.hidden = true;
+  refresh();
+}
+clearSearch.addEventListener("click", resetSearch);
+typeFilters.forEach((button) => button.addEventListener("click", () => {
+  setType(button.dataset.itemType);
+  refresh();
+}));
+resetFilters.addEventListener("click", () => {
+  setType("");
+  resetSearch();
+});
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();

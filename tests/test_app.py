@@ -52,6 +52,110 @@ def test_home_health_and_empty_inbox(client):
     assert client.get("/api/items").json() == []
 
 
+@pytest.mark.parametrize(("item_type", "field", "text"), [
+    ("video", "title", "titlemarker"),
+    ("image", "summary", "summarymarker"),
+    ("video", "caption", "captionmarker"),
+    ("video", "transcript", "transcriptmarker"),
+    ("pdf", "extracted_text", "extractionmarker"),
+    ("video", "screen_text", "onscreenmarker"),
+    ("image", "original_filename", "filenamemarker.png"),
+    ("video", "url", "https://example.org/urlmarker"),
+])
+def test_search_indexes_each_field(client, item_type, field, text):
+    fields = {"url": "", field: text}
+    with db.connect() as connection:
+        item_id = connection.execute(f"""
+            INSERT INTO items (status, item_type, {", ".join(fields)})
+            VALUES ('ready', ?, {", ".join("?" for _ in fields)})
+        """, (item_type, *fields.values())).lastrowid
+
+    response = client.get("/api/items", params={"q": text, "item_type": item_type})
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == [item_id]
+    assert text in response.json()[0]["snippet"]
+
+
+@pytest.mark.parametrize(("query", "matches"), [
+    ("github.com/DJRCX/simple-inbox", True),
+    ("--reload", True),
+    ('"hot-reload"', True),
+    ('hot"reload', True),
+    ("app/static", True),
+    ("sub-command", True),
+    ("mode:fast", True),
+    ("naïve 東京", True),
+    ("reload OR NOT AND", True),
+    ("reload ---", True),
+    ("reload OR missing", False),
+    ("github.com/DJRCX/other-inbox", False),
+    ("app-static-file", False),
+    ("---", False),
+    ('"???/*_', False),
+])
+def test_search_treats_technical_queries_as_text(client, query, matches):
+    item = db.create_item("https://github.com/DJRCX/simple-inbox")
+    db.finish_item(
+        item["id"], status="ready", title="Run --reload for hot-reload",
+        caption="app/static sub-command mode:fast notes say OR NOT AND naïve 東京",
+    )
+
+    response = client.get("/api/items", params={"q": query})
+    assert response.status_code == 200
+    assert [result["id"] for result in response.json()] == ([item["id"]] if matches else [])
+
+
+def test_search_type_filters_combine_with_query_and_keep_default_order(client):
+    video = db.create_item("https://example.org/launch")
+    image = db.create_uploaded_item("image", "launch.png", "img.png")
+    pdf = db.create_uploaded_item("pdf", "checklist.pdf", "doc.pdf")
+    for item, matches in ((video, True), (image, True), (pdf, False)):
+        for query, expected in (("", [item["id"]]), ("launch", [item["id"]] if matches else [])):
+            response = client.get("/api/items", params={"q": query, "item_type": item["item_type"]})
+            assert response.status_code == 200
+            assert [result["id"] for result in response.json()] == expected
+
+    response = client.get("/api/items", params={"q": " \t "})
+    assert response.json() == [pdf, image, video]
+    assert client.get("/api/items", params={"item_type": "other"}).status_code == 422
+
+
+def test_search_ranks_relevance_then_prefers_newer_items_for_ties(client):
+    with db.connect() as connection:
+        ids = [
+            connection.execute(
+                "INSERT INTO items (url, status, title) VALUES ('', 'ready', ?)", (title,)
+            ).lastrowid
+            for title in ("ranking ranking ranking", "one ranking result", "one ranking result")
+        ]
+
+    response = client.get("/api/items", params={"q": "ranking"})
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == [ids[0], ids[2], ids[1]]
+    assert response.json()[0]["snippet"] == "ranking ranking ranking"
+
+
+def test_search_index_tracks_updates_and_deletes(client):
+    item = db.create_uploaded_item("image", "diagram.png", "diagram.png", title="Draft")
+    item_id = item["id"]
+
+    def search(query):
+        response = client.get("/api/items", params={"q": query})
+        assert response.status_code == 200
+        return [result["id"] for result in response.json()]
+
+    assert search("diagram") == [item_id]
+    assert search("draft") == [item_id]
+    db.finish_item(item_id, status="ready", title="Revised", caption=None, extracted_text="coordinates")
+    assert search("revised") == [item_id]
+    assert search("draft") == []
+    assert search("coordinates") == [item_id]
+    assert client.delete(f"/api/items/{item_id}").status_code == 204
+    assert search("coordinates") == []
+    with db.connect() as connection:
+        assert connection.execute("SELECT count(*) FROM items_fts WHERE items_fts MATCH 'coordinates'").fetchone()[0] == 0
+
+
 def test_save_extract_and_list_newest_first(client, monkeypatch):
     extracted = Extraction("Public video", "Description", "Hello world.", "auto_captions")
     calls = []
@@ -207,7 +311,9 @@ def test_legacy_database_migrates_without_changing_video_data(tmp_path, monkeypa
         """)
     legacy = db.get_item(1)
     db.initialize()
+    assert [item["id"] for item in db.list_items(q="Legacy transcript")] == [1]
     db.initialize()
+    assert [item["id"] for item in db.list_items(q="Legacy transcript")] == [1]
     assert db.get_item(1) == {
         **legacy, "item_type": "video", "original_filename": None, "file_path": None,
         "summary": None, "extracted_text": None, "screen_text": None, "uncertain_notes": None,
