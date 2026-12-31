@@ -782,6 +782,8 @@ def test_sample_video_frames_builds_one_bounded_contact_sheet(monkeypatch, overs
         assert args[args.index("-i") + 1] == session.prepare_filename.return_value
         assert "mpdecimate" in args[args.index("-vf") + 1]
         assert "gte(t-prev_selected_t,5.000000)" in args[args.index("-vf") + 1]
+        filters = args[args.index("-vf") + 1]
+        assert filters.index("select=") < filters.index("mpdecimate")
         assert "tile=2x2" in args[args.index("-vf") + 1]
         assert args[args.index("-frames:v") + 1] == "1"
         assert kwargs["check"] and kwargs["timeout"] == 30

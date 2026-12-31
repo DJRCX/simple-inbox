@@ -351,7 +351,7 @@ def sample_video_frames(url, ffmpeg, duration):
             [
                 ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file", "-i", str(video),
                 "-map", "0:v:0", "-an", "-vf",
-                f"mpdecimate,select='isnan(prev_selected_t)+gte(t-prev_selected_t,{interval:f})',"
+                f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{interval:f})',mpdecimate,"
                 "scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                 "pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1,tile=2x2:margin=2:padding=2",
                 "-frames:v", "1", "-q:v", "4", str(sheet),
