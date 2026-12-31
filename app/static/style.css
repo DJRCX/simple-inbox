@@ -95,6 +95,16 @@ button, input { font: inherit; }
   color: var(--ag-text-link);
 }
 .brand-mark svg { width: 1.25rem; }
+.chrome-controls, .account {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.account[hidden] { display: none; }
+.account span { color: var(--ag-text-secondary); overflow-wrap: anywhere; }
 
 button {
   cursor: pointer;
@@ -124,6 +134,29 @@ button:disabled { cursor: wait; opacity: 0.7; }
   border-color: var(--ag-border-selection);
   color: var(--ag-text-link);
 }
+
+.auth-view {
+  max-width: 26rem;
+  margin: clamp(1.75rem, 6vw, 4rem) auto;
+  padding: clamp(1rem, 5vw, 1.75rem);
+}
+.auth-view > p { margin-top: 0.375rem; }
+.auth-view form { display: grid; gap: 0.375rem; margin-top: 1rem; }
+.auth-view label { font: var(--ag-type-h3); }
+.auth-view input {
+  padding: 0.5rem 0.625rem;
+  margin-bottom: 0.375rem;
+  border: 1px solid var(--ag-text-muted);
+  border-radius: var(--ag-radius-md);
+  background: var(--ag-bg-input);
+}
+.auth-view .actions { flex-wrap: wrap; margin-top: 0.375rem; }
+.auth-view .primary {
+  background: var(--ag-bg-cta-primary);
+  border-color: var(--ag-bg-cta-primary);
+  color: var(--ag-bg-shell);
+}
+.auth-view .primary:hover:not(:disabled) { opacity: 0.85; }
 
 .capture { padding-block: clamp(1.75rem, 4vw, 3rem) 1.5rem; }
 h1 { font: var(--ag-type-display); letter-spacing: -0.5px; }
