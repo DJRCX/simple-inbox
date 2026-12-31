@@ -47,10 +47,19 @@ def get_supabase_config():
         raise RuntimeError("SUPABASE_URL must be an HTTP(S) project URL.")
     if parsed_url.scheme == "http" and parsed_url.host not in ("localhost", "127.0.0.1", "::1"):
         raise RuntimeError("SUPABASE_URL must use HTTPS (or HTTP for localhost).")
-    anon_key = os.environ.get("SUPABASE_ANON_KEY", "").strip()
-    service_role_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    anon_key = (
+        os.environ.get("SUPABASE_PUBLISHABLE_KEY", "").strip()
+        or os.environ.get("SUPABASE_ANON_KEY", "").strip()
+    )
+    service_role_key = (
+        os.environ.get("SUPABASE_SECRET_KEY", "").strip()
+        or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    )
     if not anon_key or not service_role_key:
-        raise RuntimeError("SUPABASE_URL requires SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY.")
+        raise RuntimeError(
+            "SUPABASE_URL requires SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) "
+            "and SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY)."
+        )
     bucket = os.environ.get("SUPABASE_STORAGE_BUCKET", "").strip() or "simple-inbox"
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", bucket):
         raise RuntimeError("SUPABASE_STORAGE_BUCKET must be a valid bucket ID.")

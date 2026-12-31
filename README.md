@@ -73,8 +73,8 @@ Storage. It does not move your existing SQLite items or local files.
 | Environment variable | Purpose |
 | --- | --- |
 | `SUPABASE_URL` | HTTPS project URL, such as `https://your-project.supabase.co`. HTTP is allowed only for localhost, `127.0.0.1`, and `::1`. |
-| `SUPABASE_ANON_KEY` | Public project's `anon` key or publishable key |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-only project's `service_role` key or secret key; never share it with clients or commit it |
+| `SUPABASE_PUBLISHABLE_KEY` | Public project key (`sb_publishable_...`); falls back to `SUPABASE_ANON_KEY` (legacy `anon` key) if unset or blank |
+| `SUPABASE_SECRET_KEY` | Server-only project key (`sb_secret_...`); falls back to `SUPABASE_SERVICE_ROLE_KEY` (legacy `service_role` key) if unset or blank. Never share it with clients or commit it. |
 | `SUPABASE_STORAGE_BUCKET` | Optional bucket ID; defaults to `simple-inbox`. If choosing a different ID, replace the bucket ID in the migration before applying it. Ensure the configured bucket is private. |
 
 The Supabase-backed app marks all processing items as failed at startup so they

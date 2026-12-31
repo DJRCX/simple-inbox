@@ -19,10 +19,21 @@ PDF = b"%PDF-1.7\n"
 
 
 @pytest.fixture
-def remote(monkeypatch, tmp_path):
+def remote(monkeypatch, tmp_path, request):
+    keys = getattr(request, "param", "legacy")
+    publishable_key = "sb_publishable_test" if keys in ("modern", "both") else "public-key"
+    secret_key = "sb_secret_test" if keys in ("modern", "both") else "server-key"
     monkeypatch.setenv("SUPABASE_URL", PROJECT + "/")
+    monkeypatch.delenv("SUPABASE_PUBLISHABLE_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_SECRET_KEY", raising=False)
     monkeypatch.setenv("SUPABASE_ANON_KEY", "public-key")
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "server-key")
+    if keys in ("modern", "both"):
+        monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", f" {publishable_key} ")
+        monkeypatch.setenv("SUPABASE_SECRET_KEY", f" {secret_key} ")
+    if keys == "modern":
+        monkeypatch.delenv("SUPABASE_ANON_KEY")
+        monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY")
     monkeypatch.delenv("SUPABASE_STORAGE_BUCKET", raising=False)
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "unused.sqlite"))
     monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "unused"))
@@ -36,14 +47,17 @@ def remote(monkeypatch, tmp_path):
         if (request.method, path) in errors:
             return httpx.Response(errors[request.method, path])
         if path == "/auth/v1/user":
-            assert request.headers["apikey"] == "public-key"
+            assert request.headers["apikey"] == publishable_key
             token = request.headers["authorization"]
             user = {"Bearer token-a": USER_A, "Bearer token-b": USER_B}.get(token)
             if not user:
                 return httpx.Response(401)
             return httpx.Response(200, json={"id": user, "email": f"{token[-1]}@example.com"})
-        assert request.headers["apikey"] == "server-key"
-        assert request.headers["authorization"] == "Bearer server-key"
+        assert request.headers["apikey"] == secret_key
+        if keys in ("modern", "both"):
+            assert "authorization" not in request.headers
+        else:
+            assert request.headers["authorization"] == "Bearer server-key"
         if path == "/rest/v1/items":
             params = request.url.params
             if request.method == "PATCH" and "id" not in params:
@@ -112,6 +126,34 @@ def test_supabase_config_me_and_startup(remote):
             "mode": "supabase", "user": {"id": USER_A, "email": "a@example.com"},
         }
         assert not list(remote.path.iterdir())
+
+
+@pytest.mark.parametrize("remote", ["modern", "both"], indirect=True)
+def test_modern_keys_for_config_auth_postgrest_and_storage(remote, monkeypatch):
+    monkeypatch.setattr(main, "extract_image_with_groq", lambda *args: SimpleNamespace(
+        title="Title", summary=None, extracted_text=None, uncertain_notes=None,
+    ))
+    with TestClient(main.app) as client:
+        assert client.get("/api/auth/config").json() == {
+            "mode": "supabase", "supabase_url": PROJECT, "supabase_anon_key": "sb_publishable_test",
+        }
+        assert client.get("/api/me", headers=AUTH_A).json() == {
+            "mode": "supabase", "user": {"id": USER_A, "email": "a@example.com"},
+        }
+        upload = client.post("/api/items/upload", headers=AUTH_A, files={"file": ("capture.png", PNG)})
+        assert upload.status_code == 201
+        item_url = f"/api/items/{upload.json()['id']}"
+        assert client.get(item_url + "/file", headers=AUTH_A).content == PNG
+        assert client.delete(item_url, headers=AUTH_A).status_code == 204
+        assert not remote.rows and not remote.objects
+
+
+def test_blank_modern_keys_fall_back_to_legacy(remote, monkeypatch):
+    monkeypatch.setenv("SUPABASE_PUBLISHABLE_KEY", " ")
+    monkeypatch.setenv("SUPABASE_SECRET_KEY", " ")
+    config = supabase_client.get_supabase_config()
+    assert config.anon_key == "public-key"
+    assert config.service_role_key == "server-key"
 
 
 def test_startup_recovers_processing_items_for_all_users(remote):
