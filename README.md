@@ -41,7 +41,7 @@ audio redirects, so this is not a sandbox for untrusted URLs.
 | `UPLOAD_DIR` | `data/uploads` | Local directory for original uploaded images |
 | `GROQ_API_KEY` | Unset | [Groq API key](https://console.groq.com/keys) for image extraction and optional video transcription |
 | `GROQ_WHISPER_MODEL` | `whisper-large-v3-turbo` | Model sent to Groq's audio transcription endpoint |
-| `GROQ_VISION_MODEL` | `meta-llama/llama-4-scout-17b-16e-instruct` | Model sent to Groq's image extraction endpoint |
+| `GROQ_VISION_MODEL` | `qwen/qwen3.8-27b` | Model sent to Groq's image extraction endpoint |
 
 The fallback downloads a supported audio file (or an MP4 if no audio-only track
 is available) and sends it to Groq, subject to the 25 MB free-plan upload limit.
