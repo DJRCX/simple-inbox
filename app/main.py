@@ -12,7 +12,7 @@ from fastapi.security import HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
-from . import db, mcp_server, supabase_client
+from . import ai_api, db, mcp_server, supabase_client
 from .api_tokens import TOKEN_MARKER
 from .extractor import ExtractionError, extract_video, validate_url
 from .pdf import MAX_PDF_BYTES, PDF_MIME_TYPE, detect_pdf_mime, extract_pdf
@@ -34,6 +34,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Simple Inbox", lifespan=lifespan)
+app.middleware("http")(ai_api.no_store_ai_responses)
 app.mount("/static", StaticFiles(directory=STATIC, check_dir=False), name="static")
 
 
@@ -72,7 +73,7 @@ def get_inbox(user=Depends(get_current_user)):
 Inbox = Annotated[object, Depends(get_inbox)]
 
 
-def get_mcp_inbox(request: Request, credentials=Depends(HTTPBearer(auto_error=False))):
+def get_mcp_inbox(request: Request, credentials=Depends(HTTPBearer(auto_error=False, scheme_name="BearerAuth"))):
     config = supabase_client.get_supabase_config()
     origin = request.headers.get("origin")
     if origin is not None:
@@ -393,3 +394,6 @@ def delete_item(item_id: int, inbox: Inbox):
         except OSError:
             logger.warning("Could not remove stored file for item %s.", item_id)
     return Response(status_code=204)
+
+
+app.include_router(ai_api.create_ai_router(get_mcp_inbox, delete_item))

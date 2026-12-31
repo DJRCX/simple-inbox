@@ -9,6 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/ai-markdown.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -96,6 +97,8 @@
             <button type="button" data-item-type="image" aria-pressed="false">Image</button>
             <button type="button" data-item-type="pdf" aria-pressed="false">PDF</button>
           </div>
+          <button id="copy-results" type="button" hidden>Copy results for AI</button>
+          <p id="copy-results-status" class="hint copy-status" role="status"></p>
         </div>
         <p id="inbox-message" class="placeholder" role="status">Loading your inbox…</p>
         <button id="reset-filters" type="button" hidden>Clear filters</button>
@@ -134,16 +137,18 @@
     <section class="connect-section" aria-labelledby="client-heading">
       <h3 id="client-heading">Set up your client</h3>
       <p id="connect-help" class="hint"></p>
-      <div id="client-tabs" class="client-tabs" role="tablist" aria-label="MCP clients">
+      <div id="client-tabs" class="client-tabs" role="tablist" aria-label="AI clients">
         <button id="client-claude" type="button" role="tab" aria-controls="client-config" aria-selected="true">Claude Code</button>
         <button id="client-vscode" type="button" role="tab" aria-controls="client-config" aria-selected="false" tabindex="-1">VS Code / GitHub Copilot</button>
         <button id="client-antigravity" type="button" role="tab" aria-controls="client-config" aria-selected="false" tabindex="-1">Antigravity</button>
         <button id="client-grok" type="button" role="tab" aria-controls="client-config" aria-selected="false" tabindex="-1">Grok Build</button>
+        <button id="client-web-ai" type="button" role="tab" aria-controls="client-config" aria-selected="false" tabindex="-1">Web AI Chats</button>
       </div>
       <div id="client-config" role="tabpanel" aria-labelledby="client-claude">
         <p id="client-instructions" class="hint"></p>
         <pre class="connect-code"><code id="client-snippet"></code></pre>
         <button id="copy-config" type="button">Copy configuration</button>
+        <p id="web-ai-note" class="hint" hidden>For Gemini, Grok, DeepSeek, and Qwen, use Copy for AI on a saved item or Copy results for AI after searching or filtering. Paste the copied Markdown into your chat.</p>
       </div>
     </section>
     <p id="connect-status" class="hint" role="status"></p>
