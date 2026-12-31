@@ -191,21 +191,24 @@ function renderDetail() {
       extractedSection("Summary", item.summary, isPdf ? "No summary available." : "No description available."),
       extractedSection("Extracted text", item.extracted_text, "No extracted text available.",
         isPdf ? "Extracted from the PDF." : "Extracted from the image."));
-    if (item.uncertain_notes) {
-      const notes = extractedSection("Uncertain text", item.uncertain_notes);
-      notes.classList.add("uncertain");
-      body.append(notes);
-    }
   } else {
-    body.append(extractedSection("Caption / description", item.caption,
-      "No description available.", "Extracted from the video source."), extractedSection(
-      "Transcript", item.transcript, "No transcript available.",
-      item.transcript_source === "auto_captions"
-        ? "Extracted from auto-generated captions, which may contain errors."
-        : item.transcript_source === "whisper"
-          ? "Transcribed automatically from the video audio and may contain errors."
-          : "Extracted from the video source.",
-    ));
+    body.append(
+      extractedSection("Summary", item.summary, "No summary available."),
+      extractedSection("On-screen text", item.screen_text, "No on-screen text available.",
+        "Read from sampled video frames; some text may be missed."),
+      extractedSection("Caption / description", item.caption,
+        "No description available.", "Extracted from the video source."),
+      extractedSection("Transcript", item.transcript, "No transcript available.",
+        item.transcript_source === "auto_captions"
+          ? "Extracted from auto-generated captions, which may contain errors."
+          : item.transcript_source === "whisper"
+            ? "Transcribed automatically from the video audio and may contain errors."
+            : "Extracted from the video source."));
+  }
+  if (item.uncertain_notes) {
+    const notes = extractedSection("Uncertain text", item.uncertain_notes);
+    notes.classList.add("uncertain");
+    body.append(notes);
   }
   detail.replaceChildren(header, body);
 }
