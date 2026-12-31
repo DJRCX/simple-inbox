@@ -45,6 +45,8 @@ def get_supabase_config():
     if (not parsed_url or parsed_url.scheme not in ("http", "https") or not parsed_url.host
             or parsed_url.userinfo or parsed_url.query or parsed_url.fragment):
         raise RuntimeError("SUPABASE_URL must be an HTTP(S) project URL.")
+    if parsed_url.scheme == "http" and parsed_url.host not in ("localhost", "127.0.0.1", "::1"):
+        raise RuntimeError("SUPABASE_URL must use HTTPS (or HTTP for localhost).")
     anon_key = os.environ.get("SUPABASE_ANON_KEY", "").strip()
     service_role_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     if not anon_key or not service_role_key:

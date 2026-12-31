@@ -5,7 +5,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main
+from app import main, supabase_client
 from app.extractor import Extraction
 
 
@@ -124,6 +124,19 @@ def test_invalid_supabase_url_does_not_fall_back_to_local(remote, monkeypatch):
     with pytest.raises(RuntimeError, match="SUPABASE_URL must be an HTTP"):
         with TestClient(main.app):
             pytest.fail("Startup fell back to local mode with an invalid Supabase URL")
+
+
+@pytest.mark.parametrize("url", ["http://example.supabase.co", "http://localhost.example.com"])
+def test_supabase_rejects_non_loopback_http(remote, monkeypatch, url):
+    monkeypatch.setenv("SUPABASE_URL", url)
+    with pytest.raises(RuntimeError, match=r"SUPABASE_URL must use HTTPS \(or HTTP for localhost\)\."):
+        supabase_client.get_supabase_config()
+
+
+@pytest.mark.parametrize("url", [PROJECT, "http://127.0.0.1:54321", "http://localhost:54321", "http://[::1]:54321"])
+def test_supabase_accepts_https_and_loopback_http(remote, monkeypatch, url):
+    monkeypatch.setenv("SUPABASE_URL", url)
+    assert supabase_client.get_supabase_config().url == url
 
 
 @pytest.mark.parametrize("authorization", [None, "Basic token-a", "Bearer", "Bearer two words", "Bearer invalid"])
