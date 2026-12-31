@@ -265,7 +265,9 @@ function renderClientConfig(tab = clientTabs.find((button) => button.tabIndex ==
   copyConfig.textContent = isWebAI ? "Copy schema URL" : "Copy configuration";
   webAINote.hidden = !isWebAI;
   if (isWebAI) {
-    connectHelp.textContent = "ChatGPT Actions needs a publicly reachable HTTPS Simple Inbox instance.";
+    connectHelp.textContent = authConfig.mode === "local"
+      ? "Local SQLite mode allows unauthenticated access. Configure Supabase mode before exposing Simple Inbox publicly over HTTPS."
+      : "ChatGPT Actions needs a publicly reachable HTTPS Simple Inbox instance.";
     clientInstructions.textContent = "In your custom GPT’s Actions, import the schema from this URL. In Authentication, choose API Key → Bearer and paste a Simple Inbox API token from above.";
     clientSnippet.textContent = `${window.location.origin}/api/ai/openapi.json`;
     return;
