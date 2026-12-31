@@ -76,7 +76,9 @@ def test_streamable_http_transport(local):
     assert all(entry["inputSchema"]["type"] == "object" for entry in tools)
     assert local.get("/mcp").status_code == 405
     assert local.post("/mcp", content="{").json()["error"]["code"] == -32700
-    assert local.post("/mcp", json=[]).json()["error"]["code"] == -32600
+    empty_batch = local.post("/mcp", json=[])
+    assert empty_batch.status_code == 400
+    assert empty_batch.json()["error"]["code"] == -32600
     assert rpc(local, "unsupported").json()["error"]["code"] == -32601
     assert rpc(local, "tools/call", {"name": "unknown"}).json()["error"]["code"] == -32602
     assert rpc(local, "tools/call", {"name": "get_item", "arguments": {"item_id": True}}).json()["error"]["code"] == -32602
@@ -85,6 +87,27 @@ def test_streamable_http_transport(local):
     assert rpc(local, "ping", headers={"Origin": "https://other.example"}).status_code == 403
     assert rpc(local, "ping", headers={"Origin": "http://localhost"}).status_code == 200
     assert rpc(local, "ping", headers={"Origin": "http://other.example", "Host": "other.example"}).status_code == 403
+
+
+def test_json_rpc_batch(local):
+    initialized = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    ping = {"jsonrpc": "2.0", "method": "ping"}
+    notifications = local.post("/mcp", json=[initialized, ping])
+    assert notifications.status_code == 202 and not notifications.content
+
+    batch = local.post("/mcp", json=[
+        initialized,
+        {**ping, "id": 0},
+        {"jsonrpc": "2.0", "method": "missing", "id": "second"},
+        {**ping, "method": "tools/call", "id": 3, "params": {"name": "list_recent_items"}},
+        42,
+    ])
+    assert batch.status_code == 200
+    first, second, third, invalid = batch.json()
+    assert first == {"jsonrpc": "2.0", "id": 0, "result": {}}
+    assert second["id"] == "second" and second["error"]["code"] == -32601
+    assert third["id"] == 3 and payload(third["result"]) == {"items": []}
+    assert invalid["id"] is None and invalid["error"]["code"] == -32600
 
 
 def test_local_mcp_tools(local):

@@ -43,14 +43,11 @@ async def read_message(request: Request):
     try:
         return await request.json()
     except (ValueError, RecursionError):
-        return rpc_error(None, -32700, "Parse error", status_code=400)
+        return JSONResponse(content=rpc_error(None, -32700, "Parse error"), status_code=400)
 
 
-def rpc_error(request_id, code, message, *, status_code=200):
-    return JSONResponse(
-        status_code=status_code,
-        content={"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}},
-    )
+def rpc_error(request_id, code, message):
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
 
 
 def item_payload(item):
@@ -76,14 +73,30 @@ def call_tool(name, arguments, inbox, delete_item):
 def handle_message(message, inbox, delete_item):
     if isinstance(message, Response):
         return message
+    if isinstance(message, list):
+        if not message:
+            return JSONResponse(content=rpc_error(None, -32600, "Invalid Request"), status_code=400)
+        responses = []
+        for entry in message:
+            response = handle_request(entry, inbox, delete_item)
+            if response is not None:
+                responses.append(response)
+        return JSONResponse(content=responses) if responses else Response(status_code=202)
+    response = handle_request(message, inbox, delete_item)
+    if response is None:
+        return Response(status_code=202)
+    return JSONResponse(content=response, status_code=400 if response["id"] is None else 200)
+
+
+def handle_request(message, inbox, delete_item):
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
-        return rpc_error(None, -32600, "Invalid Request", status_code=400)
+        return rpc_error(None, -32600, "Invalid Request")
     request_id = message.get("id")
     method = message.get("method")
     if ("id" in message and type(request_id) not in (str, int)) or not isinstance(method, str):
-        return rpc_error(None, -32600, "Invalid Request", status_code=400)
+        return rpc_error(None, -32600, "Invalid Request")
     if "id" not in message:
-        return Response(status_code=202)
+        return None
     params = message.get("params", {})
     if not isinstance(params, dict):
         return rpc_error(request_id, -32602, "Invalid params")
@@ -118,4 +131,4 @@ def handle_message(message, inbox, delete_item):
             result = {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
     else:
         return rpc_error(request_id, -32601, "Method not found")
-    return JSONResponse(content={"jsonrpc": "2.0", "id": request_id, "result": result})
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
