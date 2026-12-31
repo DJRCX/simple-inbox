@@ -265,6 +265,41 @@ def test_image_without_key_stays_visible_and_can_be_retried_and_deleted(client, 
     assert client.get("/api/items").json() == []
 
 
+def test_image_file_is_preserved_if_database_rejects_delete(client, monkeypatch, tmp_path):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    response = client.post("/api/items/upload", files={"file": ("setup.png", PNG)})
+    assert response.status_code == 201
+    item = response.json()
+    with db.connect() as connection:
+        connection.execute("""
+            CREATE TRIGGER prevent_item_delete BEFORE DELETE ON items
+            BEGIN SELECT RAISE(ABORT, 'Item delete rejected'); END;
+        """)
+
+    path = f'/api/items/{item["id"]}'
+    with pytest.raises(sqlite3.IntegrityError, match="Item delete rejected"):
+        client.delete(path)
+    assert client.get(path).status_code == 200
+    assert (tmp_path / "uploads" / item["file_path"]).read_bytes() == PNG
+
+
+def test_image_delete_still_succeeds_if_file_cleanup_fails(client, monkeypatch, caplog):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    response = client.post("/api/items/upload", files={"file": ("setup.png", PNG)})
+    assert response.status_code == 201
+    item = response.json()
+
+    def fail_cleanup(self, *, missing_ok):
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(main.Path, "unlink", fail_cleanup)
+        path = f'/api/items/{item["id"]}'
+        assert client.delete(path).status_code == 204
+    assert client.get(path).status_code == 404
+    assert f'Could not remove stored file for item {item["id"]}.' in caplog.text
+
+
 @pytest.mark.parametrize(("filename", "image", "reason"), [
     ("example.gif", PNG, "PNG, JPG, or WebP"),
     ("empty.png", b"", "empty"),

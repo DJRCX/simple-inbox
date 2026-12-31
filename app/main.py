@@ -1,3 +1,4 @@
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,6 +15,7 @@ from .vision import IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, detect_image_mime, extrac
 
 
 STATIC = Path(__file__).with_name("static")
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -186,11 +188,11 @@ def retry_item(item_id: int, background_tasks: BackgroundTasks):
 def delete_item(item_id: int):
     item = get_item(item_id)
     path = stored_file_path(item["file_path"])
+    if not db.delete_item(item_id):
+        raise HTTPException(status_code=404, detail="Item not found.")
     if path is not None:
         try:
             path.unlink(missing_ok=True)
         except OSError:
-            raise HTTPException(status_code=500, detail="Could not delete the saved file. Try again.") from None
-    if not db.delete_item(item_id):
-        raise HTTPException(status_code=404, detail="Item not found.")
+            logger.warning("Could not remove stored file for item %s.", item_id)
     return Response(status_code=204)
