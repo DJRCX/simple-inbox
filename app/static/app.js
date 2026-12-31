@@ -153,13 +153,11 @@ function renderDetail() {
   if (isPdf) {
     const source = element("div", "pdf-source");
     source.append(element("span", "item-type", types.pdf), itemSource(item));
-    if (item.status === "ready") {
-      const link = element("a", "", "Open PDF");
-      link.href = `/api/items/${item.id}/file`;
-      link.target = "_blank";
-      link.rel = "noopener";
-      source.append(link);
-    }
+    const link = element("a", "", "Open PDF");
+    link.href = `/api/items/${item.id}/file`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    source.append(link);
     body.append(source);
   } else {
     body.append(itemSource(item));
