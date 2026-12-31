@@ -3,6 +3,8 @@ import io
 import json
 import socket
 import sqlite3
+import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import httpx
@@ -77,6 +79,21 @@ def test_save_extract_and_list_newest_first(client, monkeypatch):
     assert client.post(f'/api/items/{item["id"]}/retry').status_code == 409
     second = client.post("/api/items", json={"url": "https://example.org/other"}).json()
     assert [entry["id"] for entry in client.get("/api/items").json()] == [second["id"], item["id"]]
+
+
+def test_video_enrichment_persists_on_api_and_database(client, monkeypatch):
+    fields = {
+        "summary": "A tour of a repository.",
+        "screen_text": "DJRCX/simple-inbox\n  git status",
+        "uncertain_notes": "The last line is cut off.",
+    }
+    monkeypatch.setattr(main, "extract_video", lambda _: Extraction(transcript="Spoken words.", **fields))
+    response = client.post("/api/items", json={"url": URL})
+    assert response.status_code == 201
+    item_id = response.json()["id"]
+    for item in (db.get_item(item_id), client.get(f"/api/items/{item_id}").json()):
+        assert item["status"] == "ready"
+        assert {key: item[key] for key in fields} == fields
 
 
 @pytest.mark.parametrize("url", ["", "not a URL", "file:///tmp/video", "https://", "https://x:bad/"])
@@ -669,7 +686,10 @@ def test_english_manual_then_auto_then_other_language(metadata):
     }
     metadata["automatic_captions"] = {"en": [{"ext": "vtt", "data": VTT}]}
     result = extractor.extract_video(URL)
-    assert result == Extraction("A video", "Description from source", "Welcome & hello\nto the inbox.", "subtitles")
+    assert result == Extraction(
+        "A video", "Description from source", "Welcome & hello\nto the inbox.", "subtitles",
+        summary="Welcome & hello to the inbox.",
+    )
     metadata["subtitles"]["en-US"] = [{"ext": "vtt", "url": "https://example.org/captions.vtt"}]
     assert extractor.extract_video(URL).transcript_source == "auto_captions"
     del metadata["automatic_captions"]
@@ -692,8 +712,11 @@ def test_missing_transcript_enables_whisper_when_configured(metadata, monkeypatc
         return "Spoken text"
 
     monkeypatch.setattr(extractor, "transcribe_audio", transcribe)
+    monkeypatch.setattr(extractor.httpx, "post", lambda *_args, **_kwargs: httpx.Response(
+        429, request=httpx.Request("POST", extractor.GROQ_CHAT_URL),
+    ))
     assert extractor.extract_video(URL) == Extraction(
-        metadata["title"], metadata["description"], "Spoken text", "whisper"
+        metadata["title"], metadata["description"], "Spoken text", "whisper", summary="Spoken text"
     )
 
 
@@ -714,6 +737,9 @@ def test_social_video_extraction(monkeypatch, url, kind):
     monkeypatch.setattr(extractor, "YoutubeDL", downloader)
     monkeypatch.setattr(extractor, "transcribe_audio", transcribe)
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(extractor.httpx, "post", lambda *_args, **_kwargs: httpx.Response(
+        429, request=httpx.Request("POST", extractor.GROQ_CHAT_URL),
+    ))
 
     if kind:
         with pytest.raises(ExtractionError, match=r"^Enter a link to a single public video\.$"):
@@ -721,10 +747,151 @@ def test_social_video_extraction(monkeypatch, url, kind):
         transcribe.assert_not_called()
     else:
         assert extractor.extract_video(url) == Extraction(
-            info["title"], info["description"], "Words spoken in the video.", "whisper"
+            info["title"], info["description"], "Words spoken in the video.", "whisper",
+            summary="Words spoken in the video.",
         )
         transcribe.assert_called_once_with(url, "test-key")
     extract_info.assert_called_once_with(url, download=False)
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_sample_video_frames_builds_one_bounded_contact_sheet(monkeypatch, oversized):
+    downloader = MagicMock()
+    session = downloader.return_value.__enter__.return_value
+    monkeypatch.setattr(extractor, "YoutubeDL", downloader)
+
+    def download(url, *, download):
+        assert url == URL and download is True
+        options = downloader.call_args.args[0]
+        assert options["max_filesize"] == extractor.MAX_FRAME_VIDEO_BYTES
+        assert "[vcodec!=none]" in options["format"]
+        assert "[height<=480]" in options["format"]
+        video = Path(options["outtmpl"] % {"ext": "mp4"})
+        video.write_bytes(b"video")
+        session.prepare_filename.return_value = str(video)
+        downloaded_bytes = extractor.MAX_FRAME_VIDEO_BYTES + 1 if oversized else video.stat().st_size
+        options["progress_hooks"][0]({"downloaded_bytes": downloaded_bytes})
+        return {"id": "source"}
+
+    session.extract_info.side_effect = download
+
+    def render(args, **kwargs):
+        assert args[0] == "/usr/bin/ffmpeg"
+        assert args[args.index("-i") + 1] == session.prepare_filename.return_value
+        assert "mpdecimate" in args[args.index("-vf") + 1]
+        assert "gte(t-prev_selected_t,5.000000)" in args[args.index("-vf") + 1]
+        assert "tile=2x2" in args[args.index("-vf") + 1]
+        assert args[args.index("-frames:v") + 1] == "1"
+        assert kwargs["check"] and kwargs["timeout"] == 30
+        Path(args[-1]).write_bytes(b"one sheet")
+
+    run = MagicMock(side_effect=render)
+    monkeypatch.setattr(extractor.subprocess, "run", run)
+    if oversized:
+        with pytest.raises(DownloadError, match="download limit"):
+            extractor.sample_video_frames(URL, "/usr/bin/ffmpeg", 20)
+        run.assert_not_called()
+    else:
+        assert extractor.sample_video_frames(URL, "/usr/bin/ffmpeg", 20) == b"one sheet"
+        run.assert_called_once()
+    assert not Path(session.prepare_filename.return_value).parent.exists()
+
+
+@pytest.mark.parametrize("overrides", [False, True])
+def test_extract_video_calls_vision_once_then_summarizes_all_sources(metadata, monkeypatch, overrides):
+    metadata.update(formats=[{"vcodec": "none"}, {"vcodec": "avc1"}], duration=18,
+                    subtitles={"en": [{"ext": "vtt", "data": VTT}]})
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    for var, model in (("GROQ_VISION_MODEL", "custom-vision"), ("GROQ_TEXT_MODEL", "custom-text")):
+        if overrides:
+            monkeypatch.setenv(var, model)
+        else:
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(extractor.shutil, "which", lambda _: "/usr/bin/ffmpeg")
+    sample = MagicMock(return_value=b"one sheet")
+    monkeypatch.setattr(extractor, "sample_video_frames", sample)
+    screen_text = "DJRCX/simple-inbox\nhttps://example.org/repo\n  git status"
+
+    def completion(content):
+        return httpx.Response(200, request=httpx.Request("POST", extractor.GROQ_CHAT_URL),
+                              json={"choices": [{"message": {"content": content}}]})
+
+    post = MagicMock(side_effect=[
+        completion(json.dumps({"screen_text": screen_text, "uncertain_notes": "One line is blurry."})),
+        completion(" A video about the inbox. "),
+    ])
+    monkeypatch.setattr(extractor.httpx, "post", post)
+    assert extractor.extract_video(URL) == Extraction(
+        "A video", "Description from source", "Welcome & hello\nto the inbox.", "subtitles",
+        "A video about the inbox.", screen_text, "One line is blurry.",
+    )
+    sample.assert_called_once_with(URL, "/usr/bin/ffmpeg", 18)
+    assert post.call_count == 2
+    vision_payload, summary_payload = (call.kwargs["json"] for call in post.call_args_list)
+    assert vision_payload["model"] == ("custom-vision" if overrides else "qwen/qwen3.8-27b")
+    assert vision_payload["max_completion_tokens"] <= 600
+    prompt, image = vision_payload["messages"][0]["content"]
+    assert "preserve line breaks and indentation" in prompt["text"]
+    assert image["image_url"]["url"] == "data:image/jpeg;base64,b25lIHNoZWV0"
+    assert summary_payload["model"] == ("custom-text" if overrides else "openai/gpt-oss-20b")
+    assert summary_payload["max_completion_tokens"] <= 400
+    if overrides:
+        assert "reasoning_effort" not in summary_payload
+    else:
+        assert summary_payload["reasoning_effort"] == "low"
+    source_text = summary_payload["messages"][1]["content"]
+    for value in ("A video", "Description from source", "Welcome & hello\nto the inbox.", screen_text):
+        assert value in source_text
+
+
+@pytest.mark.parametrize("failure", [
+    "no_key", "no_ffmpeg", "no_video", "download_error", "ffmpeg_error", "no_sheet",
+    "rate_limit", "bad_ocr", "empty_ocr",
+])
+def test_optional_video_enrichment_keeps_transcript_on_failure(metadata, monkeypatch, failure):
+    metadata.update(vcodec="none" if failure == "no_video" else "h264",
+                    subtitles={"en": [{"ext": "vtt", "data": VTT}]})
+    if failure != "no_key":
+        monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(extractor.shutil, "which", lambda _: None if failure == "no_ffmpeg" else "/usr/bin/ffmpeg")
+    sample = MagicMock(return_value=None if failure == "no_sheet" else b"one sheet")
+    if failure == "download_error":
+        sample.side_effect = DownloadError("Unavailable")
+    if failure == "ffmpeg_error":
+        sample.side_effect = subprocess.TimeoutExpired("ffmpeg", 30)
+    monkeypatch.setattr(extractor, "sample_video_frames", sample)
+
+    def post(url, *, json, **kwargs):
+        request = httpx.Request("POST", url)
+        if isinstance(json["messages"][0]["content"], list):
+            if failure == "rate_limit":
+                return httpx.Response(429, request=request)
+            assert failure in {"bad_ocr", "empty_ocr"}
+            content = "invalid" if failure == "bad_ocr" else '{"screen_text": null, "uncertain_notes": null}'
+        else:
+            content = " " if failure == "empty_ocr" else None
+            if content is None:
+                return httpx.Response(429, request=request)
+        return httpx.Response(200, request=request, json={"choices": [{"message": {"content": content}}]})
+
+    groq = MagicMock(side_effect=post)
+    monkeypatch.setattr(extractor.httpx, "post", groq)
+    result = extractor.extract_video(URL)
+    assert result == Extraction(
+        "A video", "Description from source", "Welcome & hello\nto the inbox.", "subtitles",
+        summary="Welcome & hello to the inbox.",
+    )
+    assert sample.call_count == (0 if failure in {"no_key", "no_ffmpeg", "no_video"} else 1)
+    assert groq.call_count == (0 if failure == "no_key" else 2 if failure in {
+        "rate_limit", "bad_ocr", "empty_ocr",
+    } else 1)
+
+
+def test_local_video_summary_is_bounded_and_uses_available_text():
+    assert extractor.summarize_video(Extraction(), None) is None
+    assert extractor.summarize_video(Extraction(title="Title", caption="   "), None) == "Title"
+    assert extractor.summarize_video(Extraction(screen_text="  git\n status"), None) == "git status"
+    assert extractor.summarize_video(Extraction(caption="x" * 400), None) == "x" * 299 + "…"
 
 
 @pytest.mark.parametrize(("model", "status"), [(None, 200), ("whisper-large-v3", 200), (None, 429)])

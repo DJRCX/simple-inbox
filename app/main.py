@@ -49,6 +49,8 @@ def process_item(item_id, url):
         db.finish_item(
             item_id, status="ready", title=extracted.title, caption=extracted.caption,
             transcript=extracted.transcript, transcript_source=extracted.transcript_source,
+            summary=extracted.summary, screen_text=extracted.screen_text,
+            uncertain_notes=extracted.uncertain_notes,
         )
 
 
